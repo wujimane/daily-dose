@@ -124,6 +124,10 @@ function merge(local, remote) {
   out.meds = medsFrom.meds; out.medsAt = medsFrom.medsAt || 0;
   out.log = {};
   for (const src of [remote.log || {}, local.log || {}]) for (const [d, m] of Object.entries(src)) out.log[d] = Object.assign({}, out.log[d], m);
+  out.prnLog = {};
+  for (const src of [remote.prnLog || {}, local.prnLog || {}]) for (const [d, ids] of Object.entries(src)) for (const [id, ts] of Object.entries(ids)) {
+    const day = out.prnLog[d] = out.prnLog[d] || {}; day[id] = [...new Set([...(day[id] || []), ...ts])].sort((a, b) => a - b);
+  }
   out.celebrated = [local.celebrated || '', remote.celebrated || ''].sort().pop();
   out.days = Object.assign({}, remote.days || {}, local.days || {}, base.days || {});
   for (const k of ['repSeen', 'yearSeen']) out[k] = [local[k] || '', remote[k] || ''].sort().pop();

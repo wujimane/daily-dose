@@ -44,7 +44,7 @@ const today = () => { const d = new Date(); return d.getFullYear() + '-' + Strin
 // Keep a trimmed copy of the label on the med, so it's readable offline.
 // The Medication Guide is the plain-language leaflet for patients. Split it at its question headings
 // ("What is the most important information I should know about …?", "How should I take …?").
-const FMT = 3; // bump when what's saved from a label changes, so saved labels are fetched again
+const FMT = 4; // bump when what's saved from a label changes, so saved labels are fetched again
 function guideFrom(arr) {
   const t = (Array.isArray(arr) ? arr.join(' ') : String(arr || '')).replace(/\s+/g, ' ').trim();
   if (!t) return null;
@@ -63,7 +63,103 @@ function guideFrom(arr) {
 function labelFrom(r) {
   const o = r.openfda || {};
   const sections = SECTIONS.map(([k, t]) => r[k] ? [t, clean(r[k], t)] : null).filter(x => x && x[1]);
-  return { fmt: FMT, guide: guideFrom(r.spl_medguide), at: today(), checked: today(), ver: String(r.version || '') + '/' + String(r.effective_time || ''), eff: fmtEff(r.effective_time), setId: r.set_id || o.spl_set_id?.[0] || '', brand: o.brand_name?.[0] || '', generic: o.generic_name?.[0] || '', maker: o.manufacturer_name?.[0] || '', sections };
+  return { fmt: FMT, ix: ixOf(r), subs: (o.substance_name || []).map(plain).filter(Boolean).slice(0, 4), cls: epc(o.pharm_class_epc), guide: guideFrom(r.spl_medguide), at: today(), checked: today(), ver: String(r.version || '') + '/' + String(r.effective_time || ''), eff: fmtEff(r.effective_time), setId: r.set_id || o.spl_set_id?.[0] || '', brand: o.brand_name?.[0] || '', generic: o.generic_name?.[0] || '', maker: o.manufacturer_name?.[0] || '', sections };
+}
+// ---- checking meds against each other ----
+// Labels warn about other drugs by name ("warfarin") and by kind ("NSAIDs"). Keep the parts of the label that do that,
+// plus the drug's ingredients and its FDA drug class, so the check runs on the phone, offline, with nothing sent anywhere.
+const IX = ['drug_interactions', 'contraindications', 'boxed_warning', 'do_not_use', 'ask_doctor', 'ask_doctor_or_pharmacist', 'when_using', 'stop_use', 'warnings_and_cautions', 'warnings', 'precautions', 'spl_medguide'];
+const IX_CAP = 20000;
+const ixOf = r => IX.map(k => r[k] ? (Array.isArray(r[k]) ? r[k].join(' ') : String(r[k])) : '').filter(Boolean).join(' \n ').replace(/\s+/g, ' ').slice(0, IX_CAP);
+const epc = a => [...new Set((a || []).filter(c => /\[EPC\]/.test(c)).map(c => c.replace(/\s*\[EPC\]/, '')))];
+// Many labels leave out the drug class; the FDA's product list has it. One small lookup per ingredient.
+async function enrich(L) {
+  if (!L || L.cls?.length || !L.subs?.length) return L;
+  const found = await Promise.all(L.subs.slice(0, 3).map(s => fda(`/ndc.json?search=${q(`generic_name:"${s}"`)}&limit=5`).catch(() => [])));
+  L.cls = epc(found.flat().flatMap(p => p.pharm_class || []));
+  return L;
+}
+// FDA class → [what to call it, words labels use for it]
+const KINDS = [
+  [/nonsteroidal anti-inflammatory/i, 'NSAIDs', ['nsaid', 'nonsteroidal anti-inflammatory', 'non-steroidal anti-inflammatory']],
+  [/serotonin reuptake|serotonin and norepinephrine/i, 'SSRI/SNRI antidepressants', ['ssri', 'snri', 'selective serotonin reuptake inhibitor', 'serotonergic']],
+  [/monoamine oxidase/i, 'MAOIs', ['maoi', 'monoamine oxidase inhibitor']],
+  [/angiotensin converting enzyme/i, 'ACE inhibitors', ['ace inhibitor', 'angiotensin-converting enzyme inhibitor', 'angiotensin converting enzyme inhibitor']],
+  [/angiotensin 2 receptor/i, 'ARBs', ['arb', 'angiotensin ii receptor blocker', 'angiotensin receptor blocker']],
+  [/diuretic/i, 'diuretics', ['diuretic', 'water pill']],
+  [/vitamin k antagonist|factor xa|thrombin inhibitor/i, 'blood thinners', ['anticoagulant', 'blood thinner', 'blood thinning']],
+  [/platelet aggregation inhibitor/i, 'antiplatelet drugs', ['antiplatelet', 'platelet aggregation inhibitor']],
+  [/opioid agonist/i, 'opioids', ['opioid', 'narcotic']],
+  [/benzodiazepine/i, 'benzodiazepines', ['benzodiazepine']],
+  [/serotonin-1b|serotonin 1b/i, 'triptans', ['triptan']],
+  [/hmg-coa reductase/i, 'statins', ['statin']],
+  [/histamine-1 receptor/i, 'antihistamines', ['antihistamine']],
+  [/proton pump/i, 'PPIs', ['proton pump inhibitor']],
+  [/corticosteroid/i, 'steroids', ['corticosteroid']],
+  [/beta-adrenergic blocker/i, 'beta blockers', ['beta blocker', 'beta-adrenergic blocking']],
+  [/calcium channel blocker/i, 'calcium channel blockers', ['calcium channel blocker']],
+];
+const reEsc = t => t.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+const termRe = t => new RegExp('\\b' + reEsc(t).replace(/[ -]/g, '[\\s-]') + '(?:e?s)?\\b', 'gi');
+// A med as something to look for: its names, its ingredients, its kinds.
+function lookFor(m) {
+  const L = m.label || {};
+  const names = [...new Set([m.name, L.brand, ...(L.subs || [])].map(plain).filter(n => n && n.length >= 4))];
+  const kinds = KINDS.filter(([re]) => (L.cls || []).some(c => re.test(c)));
+  return { names, kinds, subs: L.subs || [] };
+}
+const textOf = L => L ? (L.ix || L.sections.map(s => s[1]).join(' ')) : '';
+// sentences that tell how to treat a reaction ("treated with antihistamines") aren't warnings about taking them
+const NOT_A_WARNING = /\b(treat(ed|ment|ing)? (with|by)|adjunctive|were given|was given|responded to)\b/i;
+// sentence edges, not counting "e.g." and "i.e."; bullets start a new line of thought too
+const ABBR = /(?:\be\.g|\bi\.e|\bvs|\betc|\bDr|\bapprox)$/i;
+function sentStart(t, i) {
+  for (let k = i - 1; k > 0 && i - k < 600; k--) {
+    if (t[k] === '•') return k + 1;
+    if (/[.!?]/.test(t[k]) && t[k + 1] === ' ' && !ABBR.test(t.slice(Math.max(0, k - 6), k))) return k + 2;
+  }
+  return Math.max(0, i - 600);
+}
+function sentEnd(t, i) {
+  for (let k = i; k < t.length - 1 && k - i < 600; k++) {
+    if (t[k] === '•') return k - 1;
+    if (/[.!?]/.test(t[k]) && t[k + 1] === ' ' && !ABBR.test(t.slice(Math.max(0, k - 6), k))) return k;
+  }
+  return -1;
+}
+function mention(text, who) {
+  const tries = [...who.names.map(n => [n, title(n), false]), ...who.kinds.flatMap(([, label, words]) => words.map(w => [w, label, true]))];
+  for (const [word, said, kind] of tries) {
+    const re = termRe(word); let m;
+    while ((m = re.exec(text))) {
+      const s = sentStart(text, m.index), e0 = sentEnd(text, m.index + m[0].length), e = e0 < 0 ? text.length : e0 + 1;
+      let quote = text.slice(s, e).replace(/\(\s*\d+(\.\d+)*(\s*,\s*\d+(\.\d+)*)*\s*\)/g, '').replace(/\s+([.,;:])/g, '$1').replace(/\s{2,}/g, ' ').trim();
+      if (NOT_A_WARNING.test(quote)) continue;
+      if (quote.length > 260) { const a = Math.max(0, m.index - s - 110); quote = (a ? '…' : '') + quote.slice(a, a + 240).trim() + '…'; }
+      return { said, word, quote, kind };
+    }
+  }
+  return null;
+}
+// What one med's label says about another, both ways, plus a shared ingredient or kind.
+function between(a, b) {
+  const A = lookFor(a), B = lookFor(b), out = [];
+  const same = A.subs.filter(s => B.subs.includes(s));
+  if (same.length) out.push({ same: true, text: `Both contain ${same.join(' and ')}. Taking both could add up to too much.` });
+  else { const k = A.kinds.find(x => B.kinds.includes(x)); if (k) out.push({ same: true, text: `Both are ${k[1]}.` }); }
+  const inB = mention(textOf(b.label), A); if (inB) out.push({ from: b.name, about: a.name, ...inB });
+  const inA = mention(textOf(a.label), B); if (inA) out.push({ from: a.name, about: b.name, ...inA });
+  return out;
+}
+function checkAgainst(x, meds) {
+  return meds.filter(m => m.id !== x.id).map(m => ({ med: m, hits: between(x, m) }));
+}
+const aside = (h, name, your) => plain(h.said) === plain(name) ? '' : h.kind ? ` (${your}${esc(name)} is one)` : ` (in ${your}${esc(name)})`;
+const mark = (quote, word) => esc(quote).replace(termRe(esc(word)), w => `<mark>${w}</mark>`);
+function hitCards(rows, me) {
+  return rows.filter(r => r.hits.length).map(({ med, hits }) => `<div class="ck"><b>${esc(med.name)}</b>${hits.map(h => h.same
+    ? `<p>${esc(h.text)}</p>`
+    : `<p>${h.from === med.name ? `Your ${esc(med.name)} label mentions <b>${esc(h.said)}</b>${aside(h, me, '')}:` : `The ${esc(me)} label mentions <b>${esc(h.said)}</b>${aside(h, med.name, 'your ')}:`}</p><blockquote>${mark(h.quote, h.word)}</blockquote>`).join('')}</div>`).join('');
 }
 const fmtEff = v => /^\d{8}$/.test(v || '') ? `${v.slice(0, 4)}-${v.slice(4, 6)}-${v.slice(6, 8)}` : '';
 const strengthOf = p => (p.active_ingredients || []).map(a => String(a.strength || '').replace(/\/1$|\/1 /g, ' ').replace(/\s+/g, ' ').trim().toLowerCase()).filter(Boolean).join(' / ');
@@ -126,7 +222,8 @@ async function byNames(words, text = '') {
     const hit = uniq.findIndex(w => brand.includes(w) || gen.includes(w));
     const name = title(isBrand ? brand : gen);
     const row = { name, generic: isBrand ? title(gen) : '', brand: isBrand, dose: '', form, eff: r.effective_time || '', label: labelFrom(r),
-      score: (hit < 0 ? 99 : hit) - (low && low.includes(name.toLowerCase()) ? 50 : 0) + (/,| and /i.test(gen) ? 0.5 : 0) + (isBrand ? 0.2 : 0) + (form ? 0 : 0.1) };
+      score: (hit < 0 ? 99 : hit) - (low && low.includes(name.toLowerCase()) ? 50 : 0) + (/,| and /i.test(gen) ? 0.5 : 0) + (isBrand ? 0.2 : 0) + (form ? 0 : 0.1)
+      - (uniq.includes(name.toLowerCase()) ? 1 : 0) + 0.05 * (name.split(' ').length - 1) }; // "advil" → Advil before Junior Strength Advil
     const had = groups.get(key);
     const g = x => x.label.guide ? 1 : 0; // prefer a label that has the patient Medication Guide
     if (!had || g(row) > g(had) || (g(row) === g(had) && row.eff > had.eff)) groups.set(key, row);
@@ -206,7 +303,7 @@ function drugName(text) {
 const strengthIn = text => (/(\d+(?:\.\d+)?)\s?(mg|mcg|g|ml|iu|units?)\b/i.exec(text) || [])[0]?.replace(/\s*([a-z]+)$/i, ' $1').toLowerCase() || '';
 
 // ---- sheet UI ----
-let state = { busy: false, status: '', results: [], err: '', hint: '', attachTo: null };
+let state = { busy: false, status: '', results: [], err: '', hint: '', attachTo: null, check: false };
 function sheet(html, back = '') {
   const el = $('#rep');
   el.innerHTML = `${sheetBar('data-sc="close"', back)}<div class="sheet scan" role="dialog" aria-modal="true" aria-labelledby="sc-t">${html}</div>`;
@@ -217,11 +314,13 @@ function results() {
   if (state.busy) return `<p class="sc-status" role="status"><span class="spin"></span>${esc(state.status)}</p>`;
   if (state.err) return `<p class="sc-status" role="status">${esc(state.err)}</p>`;
   if (!state.results.length) return '';
-  return `<h3>${state.results.length === 1 ? 'Is this it?' : 'Which one is it?'}</h3>` + state.results.map((r, i) => `<div class="sc-r"><div><b>${esc(r.name)}${r.dose ? ' ' + esc(r.dose) : ''}</b><span>${esc([r.brand ? 'Brand name' + (r.generic ? ' for ' + r.generic.toLowerCase() : '') : '', r.form].filter(Boolean).join(' · '))}</span>${r.label ? '' : '<span>No label information found</span>'}</div><button class="btn small" data-sc="pick" data-i="${i}">${state.attachTo ? 'Use this label' : 'Use this'}</button></div>`).join('');
+  return `<h3>${state.results.length === 1 ? 'Is this it?' : 'Which one is it?'}</h3>` + state.results.map((r, i) => `<div class="sc-r"><div><b>${esc(r.name)}${r.dose ? ' ' + esc(r.dose) : ''}</b><span>${esc([r.brand ? 'Brand name' + (r.generic ? ' for ' + r.generic.toLowerCase() : '') : '', r.form].filter(Boolean).join(' · '))}</span>${r.label ? '' : '<span>No label information found</span>'}</div><button class="btn small" data-sc="pick" data-i="${i}">${state.check ? 'Check this' : state.attachTo ? 'Use this label' : 'Use this'}</button></div>`).join('');
 }
 function renderScan(query = '') {
   const m = state.attachTo && DD.get().meds.find(x => x.id === state.attachTo);
-  sheet(`<p class="rep-k">${m ? esc(m.name) : 'Add a med'}</p><h2 id="sc-t">${m ? 'Find its label' : 'Scan a medication'}</h2>
+  const ck = state.check;
+  sheet(`<p class="rep-k">${ck ? 'Quick check' : m ? esc(m.name) : 'Add a med'}</p><h2 id="sc-t">${ck ? 'Can I take this?' : m ? 'Find its label' : 'Scan a medication'}</h2>
+  ${ck ? '<p class="muted">Scan or search for something you\'re thinking of taking, like a pain reliever or allergy pill. We\'ll check its label against yours. Nothing is saved.</p>' : ''}
   <div class="cam" id="sc-cam" hidden><video id="sc-v" playsinline muted autoplay></video><div class="cam-box"></div><p class="cam-hint" id="sc-hint" role="status">Point at a barcode or QR code, or tap Read the label</p></div>
   <div class="acts" id="sc-camacts">
     <button class="btn" data-sc="read" id="sc-read" hidden>Read the label</button>
@@ -229,7 +328,7 @@ function renderScan(query = '') {
     <label class="btn ghost" for="sc-file" style="display:inline-flex;align-items:center;margin:0">Use a photo</label><input type="file" id="sc-file" accept="image/*" hidden>
   </div>
   <p class="muted" style="margin-top:4px">On a pharmacy bottle, hold the label in view and tap <b>Read the label</b>. Barcodes and QR codes work when they carry the drug's code (most boxes from the drug maker do).</p>
-  <label for="sc-q">Or search by name</label><div class="sc-search"><input id="sc-q" autocomplete="off" placeholder="e.g. sertraline" value="${esc(query || (m ? m.name : ''))}"><button class="btn ghost" data-sc="search">Search</button></div>
+  <label for="sc-q">Or search by name</label><div class="sc-search"><input id="sc-q" autocomplete="off" placeholder="${ck ? 'e.g. Advil' : 'e.g. sertraline'}" value="${esc(query || (m ? m.name : ''))}"><button class="btn ghost" data-sc="search">Search</button></div>
   <div id="sc-res">${results()}</div>
   <p class="sc-note">Nothing from the camera is saved or sent. Lookups go straight to the FDA's public drug database and include only the drug code or name.</p>`, m ? `data-sc="about" data-id="${esc(m.id)}"` : '');
 }
@@ -349,8 +448,10 @@ async function readLabel() {
   await run(async () => { setStatus('Reading the label…'); return fromText(await readText(c, p => setStatus(`Reading the label… ${p}%`))); });
 }
 
-function pick(i) {
-  const r = state.results[i]; if (!r) return;
+async function pick(i) {
+  const r = state.results[i]; if (!r || state.busy) return;
+  if (r.label && !r.label.cls?.length) { state.busy = true; setStatus(state.check ? 'Checking it against your meds…' : 'Getting its details…'); await enrich(r.label).catch(() => {}); state.busy = false; }
+  if (state.check) { stopCam(); showCheck(r); return; }
   if (state.attachTo) {
     const id = state.attachTo;
     DD.setLabel(id, r.label);
@@ -409,12 +510,32 @@ function about(id) {
   <div class="secs">${L.guide.map(([t, x], i) => `<details${i === 0 ? ' open' : ''}><summary>${esc(t)}</summary><div class="sx">${readable(x)}</div></details>`).join('')}</div>
   <details class="pro"><summary>Prescribing details (written for doctors)</summary><div class="secs">${rest.map(([t, x]) => `<details><summary>${esc(t)}</summary><div class="sx">${readable(x)}</div></details>`).join('')}</div></details>`
   : `<div class="secs">${rest.map(([t, x]) => `<details><summary>${esc(t)}</summary><div class="sx">${readable(x)}</div></details>`).join('') || '<p>No details in this label.</p>'}</div>`}
+  ${(() => { const c = hitCards(checkAgainst(m, DD.get().meds), m.name); return c ? `<h3 class="sech">With your other meds</h3><p class="muted">What the labels say. Ask your pharmacist if you haven't already.</p>${c}` : ''; })()}
   ${L.updated && daysSince(L.updated) <= 45 ? `<p class="sc-status">The FDA updated this label${L.eff ? ` (revised ${esc(L.eff)})` : ''}. What you see here is the new version.</p>` : ''}
   <p class="sc-note">From the FDA label${L.eff ? ` revised ${esc(L.eff)}` : ''}, last checked ${esc(L.checked || L.at)}. Sections are shortened.${L.setId ? ` <a href="https://dailymed.nlm.nih.gov/dailymed/lookup.cfm?setid=${encodeURIComponent(L.setId)}" target="_blank" rel="noopener">Read the full label on DailyMed</a>.` : ''} This isn't medical advice: follow your prescriber and pharmacist, and ask them about anything here.</p>
   <div class="acts" style="justify-content:center"><button class="btn ghost" data-sc="find" data-id="${esc(id)}">Update label</button></div>`);
 }
 
-function open(attachTo = null) { state = { busy: false, status: '', results: [], err: '', attachTo }; renderScan(); if (!attachTo) startCam(); }
+// ---- "Can I take this?" ----
+// Nothing here is saved: the result lives on screen until you close it.
+let checked = null;
+function showCheck(r) {
+  checked = r;
+  const meds = DD.get().meds, x = { id: '', name: r.name, label: r.label };
+  const rows = checkAgainst(x, meds), cards = hitCards(rows, r.name);
+  const unchecked = meds.filter(m => !m.label).map(m => m.name);
+  const sub = r.generic && plain(r.generic) !== plain(r.name) ? r.generic : (r.label?.generic && plain(r.label.generic) !== plain(r.name) ? title(plain(r.label.generic)) : '');
+  sheet(`<p class="rep-k">Quick check</p><h2 id="sc-t">${esc(r.name)}${r.dose ? ' ' + esc(r.dose) : ''}</h2>${sub ? `<p class="muted">${esc(sub)}</p>` : ''}
+  ${!meds.length ? '<p class="muted">Add your meds first, so there\'s something to check it against.</p>'
+    : !r.label ? '<div class="ck"><b>No label to check</b><p>The FDA has no label text for this one, so there\'s nothing to compare. Ask your pharmacist.</p></div>'
+    : cards ? `<p class="ck-lead">⚠︎ ${rows.filter(x => x.hits.length).length === 1 ? 'One of your meds comes' : 'Some of your meds come'} up. Ask your pharmacist or doctor before taking it.</p>${cards}`
+    : `<div class="ck ok"><b>Nothing found</b><p>Neither its label nor your ${meds.length === 1 ? 'med\'s' : `${meds.length} meds'`} labels mention each other.</p></div>`}
+  ${unchecked.length && r.label ? `<p class="muted">Not checked, no label saved: ${esc(unchecked.join(', '))}.</p>` : ''}
+  <p class="sc-note">This only searches the FDA label text on your device. It can miss things, and a mention isn't always a problem. It isn't medical advice: a pharmacist can check for free.</p>
+  <div class="acts"><button class="btn" data-sc="check">Check another</button>${r.label ? '<button class="btn ghost" data-sc="sometimes">Add to Sometimes I take</button>' : ''}</div>`, 'data-sc="check"');
+}
+
+function open(attachTo = null, check = false) { state = { busy: false, status: '', results: [], err: '', attachTo, check }; renderScan(); if (!attachTo) startCam(); }
 document.addEventListener('click', e => {
   const b = e.target.closest('[data-sc]'); if (!b) return;
   const a = b.dataset.sc;
@@ -423,6 +544,8 @@ document.addEventListener('click', e => {
   else if (a === 'cam') startCam();
   else if (a === 'about') { const id = b.dataset.id; stopCam(); about(id); }
   else if (a === 'read') readLabel();
+  else if (a === 'check') { stopCam(); open(null, true); }
+  else if (a === 'sometimes' && checked) { const r = checked; close(); DD.openMedForm({ name: r.name, dose: r.dose, note: r.form, label: r.label, prn: true }); }
   else if (a === 'find') { open(b.dataset.id); const v = $('#sc-q').value.trim(); if (v) run(() => searchName(v)); }
   else if (a === 'search') { const v = $('#sc-q').value.trim(); if (v) { stopCam(); run(() => searchName(v)); } }
 });
@@ -449,7 +572,7 @@ async function refreshLabels() {
       if (r === null) break; // offline or FDA down: try another day
       const cur = DD.get().meds.find(x => x.id === m.id); if (!cur || !cur.label) continue;
       if (r[0]) {
-        const fresh = labelFrom(r[0]);
+        const fresh = await enrich(labelFrom(r[0])).catch(() => labelFrom(r[0]));
         if (fresh.ver !== cur.label.ver) DD.setLabel(m.id, Object.assign(fresh, { updated: today() }), true);
         else if (cur.label.fmt !== FMT) DD.setLabel(m.id, Object.assign(fresh, { updated: cur.label.updated }), true);
         else DD.setLabel(m.id, Object.assign({}, cur.label, { checked: today() }), true);
@@ -461,5 +584,11 @@ const kick = () => setTimeout(refreshLabels, 4000);
 if (window.DD_READY) kick(); else document.addEventListener('dd-ready', kick, { once: true });
 document.addEventListener('visibilitychange', () => { if (!document.hidden) kick(); });
 
-window.DDScan = { open, about, _test: { searchName, guideFrom, readable, fromCode, refreshLabels, fromText, drugName, ndcInText, ndcFrom, productNdcs, byNdc, byNames, nameWords, strengthIn, labelFrom, readBarcode, shrink } };
+// Meds whose labels mention another of your meds, for a note on the list.
+function flags(meds) {
+  const out = {};
+  for (const m of meds) { const h = checkAgainst(m, meds).filter(r => r.hits.length); if (h.length) out[m.id] = h.map(r => r.med.name); }
+  return out;
+}
+window.DDScan = { open, about, check: () => open(null, true), flags, _test: { between, checkAgainst, lookFor, enrich, searchName, guideFrom, readable, fromCode, refreshLabels, fromText, drugName, ndcInText, ndcFrom, productNdcs, byNdc, byNames, nameWords, strengthIn, labelFrom, readBarcode, shrink } };
 }

@@ -194,3 +194,15 @@ body{overflow-wrap:break-word}
 #cel .box{position:relative}
 .celx{position:absolute;top:8px;right:8px;width:44px;height:44px;border:0;border-radius:50%;background:transparent;color:var(--mute);display:grid;place-items:center;cursor:pointer}
 @media(prefers-color-scheme:dark){.backlink{color:var(--leaf)}}
+
+/* quick check: what labels say about your other meds */
+.med .flag{color:var(--warn);font-weight:600}
+.ck{background:#fff;color:#13221a;border-left:6px solid #c77700;border-radius:12px;padding:12px 14px;margin-top:10px}
+.ck.ok{border-left-color:#1d7a45}
+.ck>b{display:block;font-size:17px}
+.ck p{margin:6px 0 0}
+.ck blockquote{margin:6px 0 0;padding:8px 10px;border-radius:8px;background:#f4efe6;font-size:14px;line-height:1.45}
+.ck mark{background:#ffe08a;color:inherit;border-radius:3px;padding:0 2px}
+.ck-lead{font-weight:700;margin:10px 0 0}
+.btn.wide{width:100%;margin-top:10px}
+.medh{font-size:22px;margin:24px 0 0}

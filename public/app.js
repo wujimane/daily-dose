@@ -5,7 +5,7 @@ const KEY = 'dailydose.v1';
 const MILES = [3, 7, 14, 30, 60, 100, 365];
 const STAGES = [[0,'Seed'],[1,'Sprout'],[3,'Seedling'],[7,'Young plant'],[14,'Leafy'],[30,'Budding'],[60,'Blooming'],[100,'Full bloom']];
 const MSGS = ['Quick one: {n}. Ten seconds, then back to it.','Your plant is thirsty. {n}?','Before you forget: {n}.','Day {d} of your streak is waiting on {n}.','{n} time. Tap Taken when it\'s done.','Small win available: {n}.'];
-const FRESH = () => ({ v: 1, meds: [], medsAt: 0, log: {}, days: {}, repSeen: '', yearSeen: '', streak: 0, best: 0, freezes: 0, hist: [], lastEval: null, follow: 30, celebrated: '' });
+const FRESH = () => ({ v: 1, meds: [], medsAt: 0, log: {}, days: {}, repSeen: '', yearSeen: '', streak: 0, best: 0, freezes: 0, hist: [], lastEval: null, follow: 30, celebrated: '', prnLog: {} });
 
 const $ = s => document.querySelector(s);
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -40,7 +40,7 @@ function save() { persist(); if (window.DDSync) window.DDSync.changed(); }
 
 // ---- schedule ----
 function dosesFor(k) {
-  return S.meds.filter(m => !m.added || m.added <= k).flatMap(m => m.w.map((w, i) => {
+  return S.meds.filter(m => !m.prn && (!m.added || m.added <= k)).flatMap(m => m.w.map((w, i) => {
     const s = toM(w.s), e = Math.max(toM(w.e), s);
     const t = m.vary ? s + Math.round(hash(k + m.id + i) * Math.max(0, e - s) / 5) * 5 : s;
     return { key: m.id + '-' + i, m, s, e, t: Math.min(t, e) };
@@ -71,6 +71,7 @@ function rollover() {
   S.hist = S.hist.slice(-120);
   const cut = addDays(t, -90);
   for (const d of Object.keys(S.log)) if (d < cut) delete S.log[d];
+  for (const d of Object.keys(S.prnLog || {})) if (d < cut) delete S.prnLog[d];
 }
 
 // ---- plant picture ----
@@ -171,9 +172,36 @@ function takeToggle(k) {
 window.sheetBar = (close, back) => `<div class="topbar">${back ? `<button class="barbtn" type="button" ${back}><svg width="10" height="16" viewBox="0 0 10 16" aria-hidden="true"><path d="M8 2L2 8l6 6" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/></svg><span>Back</span></button>` : '<span></span>'}${close ? `<button class="barbtn" type="button" ${close} aria-label="Close"><svg width="14" height="14" viewBox="0 0 14 14" aria-hidden="true"><path d="M2 2l10 10M12 2L2 12" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"/></svg><span>Close</span></button>` : ''}</div>`;
 
 // ---- Meds ----
+let flagsAt = -1, flagsFor = {};
 function renderMeds() {
-  $('#meds').innerHTML = S.meds.map(m => `<div class="med" data-id="${esc(m.id)}"><div><b>${esc(m.name)} ${esc(m.dose)}</b><p class="muted">${m.w.map(w => fmt(toM(w.s)) + (m.vary ? '–' + fmt(toM(w.e)) : '')).join(', ')} · ${m.vary ? 'varies daily' : 'same time daily'}${m.note ? ' · ' + esc(m.note) : ''}</p></div><span class="medb"><button class="btn ghost small" data-info="${esc(m.id)}" aria-label="About ${esc(m.name)}">${m.label && m.label.sections.some(s => s[0] === 'Boxed warning') ? '⚠︎ ' : ''}About</button><button class="btn ghost small" data-e="${esc(m.id)}">Edit</button></span></div>`).join('')
+  if (window.DDScan && flagsAt !== S.medsAt) { flagsAt = S.medsAt; try { flagsFor = DDScan.flags(S.meds); } catch (e) { flagsFor = {}; } }
+  const about = m => `<button class="btn ghost small" data-info="${esc(m.id)}" aria-label="About ${esc(m.name)}">${m.label && m.label.sections.some(s => s[0] === 'Boxed warning') ? '⚠︎ ' : ''}About</button>`;
+  const flag = m => flagsFor[m.id] ? `<p class="flag">⚠︎ Label mentions ${esc(flagsFor[m.id].join(', '))}</p>` : '';
+  const daily = S.meds.filter(m => !m.prn), some = S.meds.filter(m => m.prn);
+  $('#meds').innerHTML = daily.map(m => `<div class="med" data-id="${esc(m.id)}"><div><b>${esc(m.name)} ${esc(m.dose)}</b><p class="muted">${m.w.map(w => fmt(toM(w.s)) + (m.vary ? '–' + fmt(toM(w.e)) : '')).join(', ')} · ${m.vary ? 'varies daily' : 'same time daily'}${m.note ? ' · ' + esc(m.note) : ''}</p>${flag(m)}</div><span class="medb">${about(m)}<button class="btn ghost small" data-e="${esc(m.id)}">Edit</button></span></div>`).join('')
+    + (some.length ? `<h2 class="medh">Sometimes I take</h2><p class="muted" style="margin:2px 0 0">No reminders, and they don't count toward your streak.</p>` + some.map(m => {
+      const last = lastTook(m.id), recent = last && Date.now() - last.at < 15 * 60000;
+      return `<div class="med" data-id="${esc(m.id)}"><div><b>${esc(m.name)} ${esc(m.dose)}</b><p class="muted">${last ? 'Last taken ' + esc(last.text) : 'None logged yet'}${m.note ? ' · ' + esc(m.note) : ''}</p>${flag(m)}</div><span class="medb">${recent ? `<button class="btn ghost small" data-untook="${esc(m.id)}" aria-label="Undo taking ${esc(m.name)}">Undo</button>` : `<button class="btn small" data-took="${esc(m.id)}" aria-label="Took one ${esc(m.name)}">Took one</button>`}<button class="btn ghost small" data-e="${esc(m.id)}">Edit</button></span></div>`;
+    }).join('') : '')
     || '<div class="empty" style="margin-top:0"><h3>No meds yet</h3><p class="muted" style="margin:0">Scan a bottle or add one by hand to get started.</p></div>';
+}
+// ---- Sometimes I take: a simple log of when you took one, so you can space them out ----
+function lastTook(id) {
+  const days = Object.keys(S.prnLog || {}).sort().reverse();
+  for (const d of days) {
+    const ts = (S.prnLog[d][id] || []); if (!ts.length) continue;
+    const mm = Math.max(...ts), at = parseKey(d).getTime() + mm * 60000, t = today();
+    const when = d === t ? 'today' : d === addDays(t, -1) ? 'yesterday' : parseKey(d).toLocaleDateString(undefined, { month: 'short', day: 'numeric' });
+    const ago = d === t ? Math.floor((nowM() - mm) / 60) : -1;
+    return { at, text: `${fmt(mm)} ${when}${ago >= 1 ? ` (${ago} h ago)` : ''}${d === t && ts.length > 1 ? ` · ${ts.length} today` : ''}` };
+  }
+  return null;
+}
+function took(id, undo) {
+  const t = today(); S.prnLog = S.prnLog || {}; const day = S.prnLog[t] = S.prnLog[t] || {};
+  if (undo) { const a = day[id] || []; a.splice(a.indexOf(Math.max(...a)), 1); if (!a.length) delete day[id]; }
+  else (day[id] = day[id] || []).push(nowM());
+  save(); renderMeds(); toast(undo ? 'Removed.' : 'Logged. Undo is there for 15 minutes.');
 }
 let editing = null, formLabel = null;
 function openForm(id, prefill) {
@@ -190,11 +218,16 @@ function openForm(id, prefill) {
   ${formLabel ? '<p class="attached">FDA label info found. It will be saved with this med (tap About after saving).</p>' : ''}
   <label for="fn">Name</label><input id="fn" value="${esc(m.name)}" autocomplete="off" required>
   <div class="row"><div><label for="fd">Dose</label><input id="fd" value="${esc(m.dose)}" placeholder="50 mg" autocomplete="off"></div><div><label for="fx">Note</label><input id="fx" value="${esc(m.note)}" placeholder="With food" autocomplete="off"></div></div>
-  <label for="fv">Reminder time</label><select id="fv"><option value="1">Varies within a window</option><option value="0">Same time every day</option></select>
+  <label for="fsch">Schedule</label><select id="fsch"><option value="0">Every day</option><option value="1">Only sometimes, no reminders</option></select>
+  <p class="muted fprn" id="fprn">For things like a pain reliever you take now and then. It won't remind you or count toward your streak, and it's still checked against your other meds.</p>
+  <div id="fsched"><label for="fv">Reminder time</label><select id="fv"><option value="1">Varies within a window</option><option value="0">Same time every day</option></select>
   <label for="fk">Doses per day</label><select id="fk"><option>1</option><option>2</option><option>3</option></select>
-  <div id="fw"></div>
+  <div id="fw"></div></div>
   ${S.meds.some(x => x.id === id) ? '<div class="acts"><button class="btn danger" type="button" id="fdel">Delete this med</button></div>' : ''}</div>`;
-  $('#fv').value = m.vary ? '1' : '0'; $('#fk').value = String(m.w.length);
+  $('#fv').value = m.vary ? '1' : '0'; $('#fk').value = String(Math.max(1, m.w.length));
+  $('#fsch').value = m.prn ? '1' : '0';
+  const sched = () => { const p = $('#fsch').value === '1'; $('#fsched').hidden = p; $('#fprn').hidden = !p; };
+  sched(); $('#fsch').onchange = sched;
   const redraw = () => { $('#fw').innerHTML = rows(+$('#fk').value, $('#fv').value === '1'); };
   redraw();
   $('#fk').onchange = redraw; $('#fv').onchange = redraw;
@@ -211,7 +244,8 @@ function openForm(id, prefill) {
 function closeForm() { $('#form').hidden = true; document.body.classList.remove('noscroll'); }
 $('#form').addEventListener('submit', e => {
   e.preventDefault();
-  const n = +$('#fk').value, vary = $('#fv').value === '1', w = [];
+  const prn = $('#fsch').value === '1';
+  const n = prn ? 0 : +$('#fk').value, vary = $('#fv').value === '1', w = [];
   for (let i = 0; i < n; i++) {
     const s = $('#ws' + i).value || '08:00';
     let en = vary ? ($('#we' + i).value || s) : s;
@@ -220,6 +254,7 @@ $('#form').addEventListener('submit', e => {
   }
   const old = S.meds.find(x => x.id === editing);
   const m = { id: editing || 'm' + Date.now().toString(36), name: $('#fn').value.trim() || 'Medication', dose: $('#fd').value.trim(), note: $('#fx').value.trim(), vary, w, added: old ? old.added : today() };
+  if (prn) m.prn = true;
   const label = formLabel || (old && old.label);
   if (label) m.label = label;
   const i = S.meds.findIndex(x => x.id === m.id);
@@ -271,6 +306,8 @@ function toast(msg) {
 $('#plan').addEventListener('click', e => { const b = e.target.closest('[data-k]'); if (b) takeToggle(b.dataset.k); });
 $('#meds').addEventListener('click', e => {
   const b = e.target.closest('[data-e]'); if (b) return openForm(b.dataset.e);
+  const tk = e.target.closest('[data-took]'), un = e.target.closest('[data-untook]');
+  if (tk || un) return took((tk || un).dataset.took || un.dataset.untook, !!un);
   const i = e.target.closest('[data-info]') || e.target.closest('.med[data-id]'); // tapping a med shows its info
   if (i && window.DDScan) DDScan.about(i.dataset.info || i.dataset.id);
 });
@@ -281,6 +318,7 @@ const isTyping = el => el && (el.tagName === 'TEXTAREA' || (el.tagName === 'INPU
 document.addEventListener('focusin', e => { if (isTyping(e.target)) { clearTimeout(typingT); document.body.classList.add('typing'); } });
 document.addEventListener('focusout', () => { clearTimeout(typingT); typingT = setTimeout(() => { if (!isTyping(document.activeElement)) document.body.classList.remove('typing'); }, 250); });
 $('#scanbtn').onclick = () => window.DDScan && DDScan.open();
+$('#checkbtn').onclick = () => window.DDScan && DDScan.check();
 $('#add').onclick = () => openForm(null);
 
 function route() {

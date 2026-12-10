@@ -65,6 +65,13 @@ const audit = () => {
     await p.click('#scanbtn'); await p.waitForTimeout(500); await check('scan sheet camera');
     await p.fill('#sc-q', 'fluoxetine'); await p.click('[data-sc=search]'); await p.waitForSelector('#sc-res .sc-r', { timeout: 30000 }); await check('scan results');
     await p.click('[data-sc=pick][data-i="0"]'); await check('prefilled form');
+    await p.click('#form [type=submit]'); await p.waitForTimeout(300);
+    await p.click('#checkbtn'); await p.waitForTimeout(400); await check('quick check sheet');
+    await p.fill('#sc-q', 'advil'); await p.click('[data-sc=search]'); await p.waitForSelector('#sc-res .sc-r', { timeout: 30000 }); await check('quick check results');
+    await p.click('[data-sc=pick][data-i="0"]'); await p.waitForSelector('.ck', { timeout: 30000 }); await check('quick check answer');
+    await p.click('[data-sc=sometimes]'); await p.waitForSelector('#form:not([hidden])'); await check('sometimes form');
+    await p.click('#form [type=submit]'); await p.waitForTimeout(300); await check('meds with sometimes');
+    await p.click('[data-took]'); await p.waitForTimeout(300); await check('sometimes took one');
     await p.goto(BASE + '/#garden'); await check('garden');
     await p.goto(BASE + '/#settings'); await check('settings');
     if (process.env.BASE) await p.evaluate(async () => fetch('/api/account', { method: 'DELETE' }));

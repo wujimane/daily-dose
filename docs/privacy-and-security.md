@@ -31,6 +31,12 @@
 - The label text is saved inside the encrypted data, so warnings show offline. About once a month the phone re-checks saved labels with the FDA (by label ID only) and notes when one has changed.
 - Label text is shortened and is not medical advice; the screen says so and links to DailyMed for the full label.
 
+## Checking meds against each other ("Can I take this?")
+- Runs entirely on the device. Each saved med keeps the parts of its FDA label that warn about other drugs (interactions, contraindications, warnings, the Medication Guide; up to 20 KB), its ingredients and its FDA drug class. These live inside the encrypted data like the rest of the label.
+- The quick check looks up only the drug you're thinking of taking, straight from the device to api.fda.gov, then compares labels locally. Your med list is never sent to the FDA, to Daily Dose's server, or to any interaction service. Nothing from a quick check is saved unless you choose "Add to Sometimes I take".
+- It's a text search of FDA labels by name, ingredient and drug class (e.g. "NSAIDs"), not a clinical interaction checker. The app says so on every result and points to a pharmacist.
+- "Sometimes I take" meds have no reminders and don't affect streaks. Their "took one" times are kept for 90 days, encrypted like the rest.
+
 ## Planned: private reminders
 
 Push notifications will carry only a random dose ID. The service worker looks the ID up in the on-device data (IndexedDB) and builds the notification text locally. The server knows only that some account has reminders at certain times.
