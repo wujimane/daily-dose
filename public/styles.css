@@ -210,3 +210,5 @@ body{overflow-wrap:break-word}
 .refill p{margin:4px 0 0;font-size:15px}
 .refill .btn{flex:none}
 .fsec{font-size:18px;margin:22px 0 0}.fsec .muted{font-size:15px;font-weight:400}
+.pair{display:grid;grid-template-columns:1fr 1fr;gap:10px;margin-top:10px}.pair .btn{width:100%;padding-left:8px;padding-right:8px}
+#scanbtn{margin-top:16px}
