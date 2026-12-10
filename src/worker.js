@@ -1,5 +1,8 @@
-// Daily Dose API. The server never sees medication data in readable form:
-// it stores an encrypted blob, passkey public keys, and wrapped (encrypted) copies of each user's data key.
+// Daily Dose API.
+// Accounts are tied to an email address (sign-in codes, no passwords). Face ID passkeys are optional.
+// The server never sees medication data in readable form: it stores an encrypted blob, and only
+// wrapped (encrypted) copies of each user's data key. New phones get the key from an existing phone
+// (approve-a-device, using an ECDH key exchange) or from the user's recovery key.
 import {
   generateRegistrationOptions, verifyRegistrationResponse,
   generateAuthenticationOptions, verifyAuthenticationResponse,
@@ -9,14 +12,19 @@ const RP_NAME = 'Daily Dose';
 const SESSION_DAYS = 90;
 const CONSENT_VERSION = '2026-12-beta';
 const MAX_BLOB = 512 * 1024;
+const CODE_MINUTES = 10;
+const PAIR_MINUTES = 10;
 
 const SCHEMA = [
-  `CREATE TABLE IF NOT EXISTS users (id TEXT PRIMARY KEY, created INTEGER NOT NULL, consent_at INTEGER NOT NULL, consent_ver TEXT NOT NULL, rauth TEXT UNIQUE, rwrap TEXT)`,
+  `CREATE TABLE IF NOT EXISTS users (id TEXT PRIMARY KEY, email TEXT NOT NULL UNIQUE, created INTEGER NOT NULL, consent_at INTEGER NOT NULL, consent_ver TEXT NOT NULL, rauth TEXT UNIQUE, rwrap TEXT)`,
+  `CREATE TABLE IF NOT EXISTS codes (email TEXT PRIMARY KEY, hash TEXT NOT NULL, exp INTEGER NOT NULL, tries INTEGER NOT NULL, sent INTEGER NOT NULL)`,
   `CREATE TABLE IF NOT EXISTS creds (id TEXT PRIMARY KEY, user_id TEXT NOT NULL, public_key TEXT NOT NULL, counter INTEGER NOT NULL, transports TEXT, wrap TEXT, created INTEGER NOT NULL)`,
   `CREATE INDEX IF NOT EXISTS creds_user ON creds(user_id)`,
   `CREATE TABLE IF NOT EXISTS challenges (id TEXT PRIMARY KEY, challenge TEXT NOT NULL, kind TEXT NOT NULL, user_id TEXT, exp INTEGER NOT NULL)`,
   `CREATE TABLE IF NOT EXISTS sessions (hash TEXT PRIMARY KEY, user_id TEXT NOT NULL, exp INTEGER NOT NULL)`,
   `CREATE INDEX IF NOT EXISTS sessions_user ON sessions(user_id)`,
+  `CREATE TABLE IF NOT EXISTS pairings (id TEXT PRIMARY KEY, token_hash TEXT NOT NULL, user_id TEXT, pub TEXT NOT NULL, status TEXT NOT NULL, epub TEXT, wrap TEXT, authed INTEGER NOT NULL, exp INTEGER NOT NULL, created INTEGER NOT NULL)`,
+  `CREATE INDEX IF NOT EXISTS pairings_user ON pairings(user_id)`,
   `CREATE TABLE IF NOT EXISTS blobs (user_id TEXT PRIMARY KEY, version INTEGER NOT NULL, data TEXT NOT NULL, updated INTEGER NOT NULL)`,
 ];
 let schemaReady = null;
@@ -41,8 +49,29 @@ async function body(req) {
   try { return JSON.parse(text || '{}'); } catch { throw new HttpError(400, 'Bad JSON'); }
 }
 const str = (v, max = 4096) => { if (typeof v !== 'string' || !v || v.length > max) throw new HttpError(400, 'Bad request'); return v; };
-
+function email(v) {
+  const e = String(v || '').trim().toLowerCase();
+  if (e.length > 254 || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(e)) throw new HttpError(400, 'Enter a valid email address.');
+  return e;
+}
 function rp(req) { const u = new URL(req.url); return { rpID: u.hostname, origin: u.origin, secure: u.protocol === 'https:' }; }
+
+// ---- email ----
+// EMAIL_MODE "resend" sends real email (needs RESEND_KEY secret and EMAIL_FROM on a domain you own).
+// Anything else is "screen" mode: no email provider yet. Then a code is shown on screen only when
+// creating a brand-new account; signing in to an existing account needs another phone or the recovery key.
+const realEmail = env => env.EMAIL_MODE === 'resend' && env.RESEND_KEY && env.EMAIL_FROM;
+async function sendCode(env, to, code) {
+  const r = await fetch('https://api.resend.com/emails', {
+    method: 'POST',
+    headers: { authorization: `Bearer ${env.RESEND_KEY}`, 'content-type': 'application/json' },
+    body: JSON.stringify({
+      from: env.EMAIL_FROM, to, subject: `${code} is your Daily Dose code`,
+      text: `Your Daily Dose sign-in code is ${code}. It expires in ${CODE_MINUTES} minutes.\n\nIf you didn't ask for this, you can ignore this email.`,
+    }),
+  });
+  if (!r.ok) throw new HttpError(502, 'We couldn\'t send the email. Try again in a minute.');
+}
 
 // ---- sessions ----
 function cookie(req, value, maxAge) {
@@ -53,12 +82,11 @@ async function newSession(env, req, userId) {
   await env.DB.prepare('INSERT INTO sessions (hash, user_id, exp) VALUES (?, ?, ?)').bind(await sha256(token), userId, now() + SESSION_DAYS * 864e5).run();
   return cookie(req, token, SESSION_DAYS * 86400);
 }
+const sessionToken = req => (/(?:^|;\s*)dd_s=([A-Za-z0-9_-]+)/.exec(req.headers.get('cookie') || '') || [])[1];
 async function currentUser(env, req) {
-  const m = /(?:^|;\s*)dd_s=([A-Za-z0-9_-]+)/.exec(req.headers.get('cookie') || '');
-  if (!m) return null;
-  const row = await env.DB.prepare('SELECT user_id, exp FROM sessions WHERE hash = ?').bind(await sha256(m[1])).first();
-  if (!row || row.exp < now()) return null;
-  return row.user_id;
+  const t = sessionToken(req); if (!t) return null;
+  const row = await env.DB.prepare('SELECT s.user_id, s.exp FROM sessions s JOIN users u ON u.id = s.user_id WHERE s.hash = ?').bind(await sha256(t)).first();
+  return row && row.exp > now() ? row.user_id : null;
 }
 async function requireUser(env, req) { const u = await currentUser(env, req); if (!u) throw new HttpError(401, 'Not signed in'); return u; }
 
@@ -70,56 +98,142 @@ async function saveChallenge(env, challenge, kind, userId = null) {
 async function takeChallenge(env, id, kind) {
   const row = await env.DB.prepare('SELECT * FROM challenges WHERE id = ?').bind(str(id, 64)).first();
   await env.DB.prepare('DELETE FROM challenges WHERE id = ? OR exp < ?').bind(id, now()).run();
-  if (!row || row.kind !== kind || row.exp < now()) throw new HttpError(400, 'That sign-in attempt expired. Try again.');
+  if (!row || row.kind !== kind || row.exp < now()) throw new HttpError(400, 'That attempt expired. Try again.');
   return row;
 }
 
 // ---- routes ----
 const routes = {
-  // Start creating a passkey: for a new account, or to add one to the signed-in account.
+  // Step 1 of email sign-in or sign-up: make a 6-digit code.
+  async 'POST /api/email/start'(env, req) {
+    const e = email((await body(req)).email);
+    const prev = await env.DB.prepare('SELECT sent FROM codes WHERE email = ?').bind(e).first();
+    if (prev && now() - prev.sent < 30e3) throw new HttpError(429, 'A code was just sent. Wait 30 seconds before asking again.');
+    const user = await env.DB.prepare('SELECT id FROM users WHERE email = ?').bind(e).first();
+    if (!realEmail(env) && user) return json({ ok: true, emailOff: true });
+    const code = String(crypto.getRandomValues(new Uint32Array(1))[0] % 1e6).padStart(6, '0');
+    await env.DB.prepare('INSERT OR REPLACE INTO codes (email, hash, exp, tries, sent) VALUES (?, ?, ?, 0, ?)').bind(e, await sha256(e + ':' + code), now() + CODE_MINUTES * 60e3, now()).run();
+    if (realEmail(env)) { await sendCode(env, e, code); return json({ ok: true }); }
+    return json({ ok: true, screenCode: code });
+  },
+
+  // Step 2: check the code. New addresses must also send consent; then the account is created.
+  async 'POST /api/email/verify'(env, req) {
+    const b = await body(req);
+    const e = email(b.email), code = String(b.code || '').replace(/\D/g, '');
+    const row = await env.DB.prepare('SELECT * FROM codes WHERE email = ?').bind(e).first();
+    if (!row || row.exp < now() || row.tries >= 5) throw new HttpError(400, 'That code expired. Ask for a new one.');
+    if (row.hash !== await sha256(e + ':' + code)) {
+      await env.DB.prepare('UPDATE codes SET tries = tries + 1 WHERE email = ?').bind(e).run();
+      throw new HttpError(400, 'That code isn\'t right. Check it and try again.');
+    }
+    let user = await env.DB.prepare('SELECT id, rauth FROM users WHERE email = ?').bind(e).first();
+    if (!user) {
+      if (b.consent !== CONSENT_VERSION) return json({ needConsent: true });
+      user = { id: randId(), rauth: null };
+      await env.DB.prepare('INSERT INTO users (id, email, created, consent_at, consent_ver) VALUES (?, ?, ?, ?, ?)').bind(user.id, e, now(), now(), CONSENT_VERSION).run();
+    }
+    await env.DB.prepare('DELETE FROM codes WHERE email = ?').bind(e).run();
+    const hasData = !!(await env.DB.prepare('SELECT 1 FROM blobs WHERE user_id = ?').bind(user.id).first());
+    return json({ ok: true, created: !hasData && !user.rauth, hasData, hasRecovery: !!user.rauth }, 200, { 'set-cookie': await newSession(env, req, user.id) });
+  },
+
+  // Approve a new phone from one that's already signed in.
+  // The new phone sends an ECDH public key. The approving phone encrypts the data key to it.
+  // Signed out, the new phone names the account by email; approval then also signs it in.
+  async 'POST /api/pair/start'(env, req) {
+    const b = await body(req);
+    const pub = str(b.pub, 300);
+    let userId = await currentUser(env, req), authed = 1;
+    if (!userId) {
+      authed = 0;
+      const u = await env.DB.prepare('SELECT id FROM users WHERE email = ?').bind(email(b.email)).first();
+      userId = u ? u.id : null; // unknown address: the request can never be approved (no hint either way)
+    }
+    if (userId) {
+      const n = await env.DB.prepare('SELECT COUNT(*) AS n FROM pairings WHERE user_id = ? AND status = ? AND exp > ?').bind(userId, 'pending', now()).first();
+      if (n.n >= 3) throw new HttpError(429, 'Too many requests are waiting. Try again in a few minutes.');
+    }
+    const id = randId(), token = randId(24);
+    await env.DB.prepare('DELETE FROM pairings WHERE exp < ?').bind(now()).run();
+    await env.DB.prepare('INSERT INTO pairings (id, token_hash, user_id, pub, status, authed, exp, created) VALUES (?, ?, ?, ?, ?, ?, ?, ?)')
+      .bind(id, await sha256(token), userId, pub, 'pending', authed, now() + PAIR_MINUTES * 60e3, now()).run();
+    return json({ id, token });
+  },
+
+  async 'GET /api/pair/pending'(env, req) {
+    const userId = await requireUser(env, req);
+    const { results } = await env.DB.prepare('SELECT id, pub, created FROM pairings WHERE user_id = ? AND status = ? AND exp > ? ORDER BY created').bind(userId, 'pending', now()).all();
+    return json({ requests: results });
+  },
+
+  async 'POST /api/pair/answer'(env, req) {
+    const userId = await requireUser(env, req);
+    const b = await body(req);
+    const approve = b.approve === true;
+    const r = approve
+      ? await env.DB.prepare('UPDATE pairings SET status = ?, epub = ?, wrap = ? WHERE id = ? AND user_id = ? AND status = ? AND exp > ?').bind('approved', str(b.epub, 300), str(b.wrap, 1024), str(b.id, 64), userId, 'pending', now()).run()
+      : await env.DB.prepare('UPDATE pairings SET status = ? WHERE id = ? AND user_id = ? AND status = ?').bind('denied', str(b.id, 64), userId, 'pending').run();
+    if (!r.meta.changes) throw new HttpError(404, 'That request expired.');
+    return json({ ok: true });
+  },
+
+  // Polled by the new phone. Once approved it gets the encrypted key once (and a session if it had none).
+  async 'POST /api/pair/status'(env, req) {
+    const b = await body(req);
+    const p = await env.DB.prepare('SELECT * FROM pairings WHERE id = ?').bind(str(b.id, 64)).first();
+    if (!p || p.token_hash !== await sha256(str(b.token, 64))) throw new HttpError(404, 'Request not found.');
+    if (p.status === 'pending') return json({ status: p.exp > now() ? 'pending' : 'expired' });
+    await env.DB.prepare('DELETE FROM pairings WHERE id = ?').bind(p.id).run();
+    if (p.status !== 'approved') return json({ status: 'denied' });
+    const headers = p.authed ? {} : { 'set-cookie': await newSession(env, req, p.user_id) };
+    return json({ status: 'approved', epub: p.epub, wrap: p.wrap }, 200, headers);
+  },
+
+  // Create or replace the recovery key (only its wrapped data key and a hash of its sign-in secret are stored).
+  async 'POST /api/recovery/set'(env, req) {
+    const userId = await requireUser(env, req);
+    const { rauth, rwrap } = await body(req);
+    await env.DB.prepare('UPDATE users SET rauth = ?, rwrap = ? WHERE id = ?').bind(await sha256(unb64u(str(rauth, 128))), str(rwrap, 1024), userId).run();
+    return json({ ok: true });
+  },
+
+  async 'POST /api/login/recovery'(env, req) {
+    const { rauth } = await body(req);
+    const user = await env.DB.prepare('SELECT id, rwrap FROM users WHERE rauth = ?').bind(await sha256(unb64u(str(rauth, 128)))).first();
+    if (!user) throw new HttpError(404, 'That recovery key doesn\'t match an account.');
+    return json({ ok: true, rwrap: user.rwrap }, 200, { 'set-cookie': await newSession(env, req, user.id) });
+  },
+
+  // Optional Face ID: add a passkey to the signed-in account.
   async 'POST /api/reg/options'(env, req) {
-    const { mode } = await body(req);
-    const { rpID } = rp(req);
-    let userId = null, exclude = [];
-    if (mode === 'add') {
-      userId = await requireUser(env, req);
-      const { results } = await env.DB.prepare('SELECT id, transports FROM creds WHERE user_id = ?').bind(userId).all();
-      exclude = results.map(r => ({ id: r.id, transports: r.transports ? JSON.parse(r.transports) : undefined }));
-    } else userId = randId();
+    const userId = await requireUser(env, req);
+    const u = await env.DB.prepare('SELECT email FROM users WHERE id = ?').bind(userId).first();
+    const { results } = await env.DB.prepare('SELECT id, transports FROM creds WHERE user_id = ?').bind(userId).all();
     const options = await generateRegistrationOptions({
-      rpName: RP_NAME, rpID, userName: 'Daily Dose', userDisplayName: 'Daily Dose',
-      userID: enc.encode(userId), attestationType: 'none', excludeCredentials: exclude,
+      rpName: RP_NAME, rpID: rp(req).rpID, userName: u.email, userDisplayName: u.email,
+      userID: enc.encode(userId), attestationType: 'none',
+      excludeCredentials: results.map(r => ({ id: r.id, transports: r.transports ? JSON.parse(r.transports) : undefined })),
       authenticatorSelection: { residentKey: 'required', userVerification: 'required' },
     });
-    const cid = await saveChallenge(env, options.challenge, mode === 'add' ? 'add' : 'new', userId);
-    return json({ cid, options });
+    return json({ cid: await saveChallenge(env, options.challenge, 'add', userId), options });
   },
 
   async 'POST /api/reg/verify'(env, req) {
+    const userId = await requireUser(env, req);
     const b = await body(req);
-    const ch = await takeChallenge(env, b.cid, b.mode === 'add' ? 'add' : 'new');
+    const ch = await takeChallenge(env, b.cid, 'add');
+    if (ch.user_id !== userId) throw new HttpError(403, 'Wrong account');
     const { rpID, origin } = rp(req);
-    let userId = ch.user_id;
-    if (ch.kind === 'add' && (await requireUser(env, req)) !== userId) throw new HttpError(403, 'Wrong account');
-    if (ch.kind === 'new') {
-      if (b.consent !== CONSENT_VERSION) throw new HttpError(400, 'Consent is required to create an account.');
-      str(b.rauth, 128); str(b.rwrap, 1024);
-    }
     let v;
-    try {
-      v = await verifyRegistrationResponse({ response: b.response, expectedChallenge: ch.challenge, expectedOrigin: origin, expectedRPID: rpID, requireUserVerification: true });
-    } catch (e) { throw new HttpError(400, 'Passkey could not be verified.'); }
-    if (!v.verified) throw new HttpError(400, 'Passkey could not be verified.');
+    try { v = await verifyRegistrationResponse({ response: b.response, expectedChallenge: ch.challenge, expectedOrigin: origin, expectedRPID: rpID, requireUserVerification: true }); }
+    catch (e) { throw new HttpError(400, 'Face ID setup could not be verified.'); }
+    if (!v.verified) throw new HttpError(400, 'Face ID setup could not be verified.');
     const c = v.registrationInfo.credential;
-    const stmts = [];
-    if (ch.kind === 'new') stmts.push(env.DB.prepare('INSERT INTO users (id, created, consent_at, consent_ver, rauth, rwrap) VALUES (?, ?, ?, ?, ?, ?)').bind(userId, now(), now(), CONSENT_VERSION, await sha256(unb64u(b.rauth)), b.rwrap));
-    stmts.push(env.DB.prepare('INSERT INTO creds (id, user_id, public_key, counter, transports, created) VALUES (?, ?, ?, ?, ?, ?)').bind(c.id, userId, b64u(c.publicKey), c.counter, JSON.stringify(c.transports || []), now()));
-    await env.DB.batch(stmts);
-    const headers = ch.kind === 'new' ? { 'set-cookie': await newSession(env, req, userId) } : {};
-    return json({ ok: true, credId: c.id }, 200, headers);
+    await env.DB.prepare('INSERT INTO creds (id, user_id, public_key, counter, transports, created) VALUES (?, ?, ?, ?, ?, ?)').bind(c.id, userId, b64u(c.publicKey), c.counter, JSON.stringify(c.transports || []), now()).run();
+    return json({ ok: true, credId: c.id });
   },
 
-  // Store this passkey's encrypted copy of the data key (made on the device with the passkey's PRF secret).
   async 'POST /api/cred/wrap'(env, req) {
     const userId = await requireUser(env, req);
     const { credId, wrap } = await body(req);
@@ -136,9 +250,8 @@ const routes = {
   async 'POST /api/login/verify'(env, req) {
     const b = await body(req);
     const ch = await takeChallenge(env, b.cid, 'login');
-    const id = str(b.response?.id, 512);
-    const cred = await env.DB.prepare('SELECT * FROM creds WHERE id = ?').bind(id).first();
-    if (!cred) throw new HttpError(404, 'This passkey isn\'t linked to an account anymore.');
+    const cred = await env.DB.prepare('SELECT * FROM creds WHERE id = ?').bind(str(b.response?.id, 512)).first();
+    if (!cred) throw new HttpError(404, 'This passkey isn\'t linked to an account anymore. Sign in with email instead.');
     const { rpID, origin } = rp(req);
     let v;
     try {
@@ -146,29 +259,19 @@ const routes = {
         response: b.response, expectedChallenge: ch.challenge, expectedOrigin: origin, expectedRPID: rpID, requireUserVerification: true,
         credential: { id: cred.id, publicKey: unb64u(cred.public_key), counter: cred.counter, transports: JSON.parse(cred.transports || '[]') },
       });
-    } catch (e) { throw new HttpError(400, 'Passkey could not be verified.'); }
-    if (!v.verified) throw new HttpError(400, 'Passkey could not be verified.');
+    } catch (e) { throw new HttpError(400, 'Face ID sign-in could not be verified.'); }
+    if (!v.verified) throw new HttpError(400, 'Face ID sign-in could not be verified.');
     await env.DB.prepare('UPDATE creds SET counter = ? WHERE id = ?').bind(v.authenticationInfo.newCounter, cred.id).run();
-    const user = await env.DB.prepare('SELECT rwrap FROM users WHERE id = ?').bind(cred.user_id).first();
-    return json({ ok: true, credId: cred.id, wrap: cred.wrap, rwrap: user?.rwrap ?? null }, 200, { 'set-cookie': await newSession(env, req, cred.user_id) });
-  },
-
-  // Sign in on a device without the passkey, using the recovery key.
-  async 'POST /api/login/recovery'(env, req) {
-    const { rauth } = await body(req);
-    const user = await env.DB.prepare('SELECT id, rwrap FROM users WHERE rauth = ?').bind(await sha256(unb64u(str(rauth, 128)))).first();
-    if (!user) throw new HttpError(404, 'That recovery key doesn\'t match an account.');
-    return json({ ok: true, rwrap: user.rwrap }, 200, { 'set-cookie': await newSession(env, req, user.id) });
+    return json({ ok: true, credId: cred.id, wrap: cred.wrap }, 200, { 'set-cookie': await newSession(env, req, cred.user_id) });
   },
 
   async 'GET /api/me'(env, req) {
     const userId = await currentUser(env, req);
-    if (!userId) return json({ signedIn: false });
-    const u = await env.DB.prepare('SELECT created FROM users WHERE id = ?').bind(userId).first();
-    if (!u) return json({ signedIn: false });
+    if (!userId) return json({ signedIn: false, emailOn: !!realEmail(env) });
+    const u = await env.DB.prepare('SELECT email, created, rauth FROM users WHERE id = ?').bind(userId).first();
     const n = await env.DB.prepare('SELECT COUNT(*) AS n FROM creds WHERE user_id = ?').bind(userId).first();
     const blob = await env.DB.prepare('SELECT version, updated FROM blobs WHERE user_id = ?').bind(userId).first();
-    return json({ signedIn: true, created: u.created, passkeys: n.n, version: blob?.version ?? 0, updated: blob?.updated ?? null });
+    return json({ signedIn: true, emailOn: !!realEmail(env), email: u.email, created: u.created, hasRecovery: !!u.rauth, passkeys: n.n, version: blob?.version ?? 0, updated: blob?.updated ?? null });
   },
 
   async 'GET /api/data'(env, req) {
@@ -196,16 +299,17 @@ const routes = {
   },
 
   async 'POST /api/logout'(env, req) {
-    const m = /(?:^|;\s*)dd_s=([A-Za-z0-9_-]+)/.exec(req.headers.get('cookie') || '');
-    if (m) await env.DB.prepare('DELETE FROM sessions WHERE hash = ?').bind(await sha256(m[1])).run();
+    const t = sessionToken(req);
+    if (t) await env.DB.prepare('DELETE FROM sessions WHERE hash = ?').bind(await sha256(t)).run();
     return json({ ok: true }, 200, { 'set-cookie': cookie(req, '', 0) });
   },
 
   // Permanently delete the account and everything stored for it.
   async 'DELETE /api/account'(env, req) {
     const userId = await requireUser(env, req);
-    await env.DB.batch(['blobs', 'creds', 'sessions'].map(t => env.DB.prepare(`DELETE FROM ${t} WHERE user_id = ?`).bind(userId))
-      .concat(env.DB.prepare('DELETE FROM users WHERE id = ?').bind(userId)));
+    const u = await env.DB.prepare('SELECT email FROM users WHERE id = ?').bind(userId).first();
+    await env.DB.batch(['blobs', 'creds', 'sessions', 'pairings'].map(t => env.DB.prepare(`DELETE FROM ${t} WHERE user_id = ?`).bind(userId))
+      .concat(env.DB.prepare('DELETE FROM codes WHERE email = ?').bind(u?.email ?? ''), env.DB.prepare('DELETE FROM users WHERE id = ?').bind(userId)));
     return json({ ok: true }, 200, { 'set-cookie': cookie(req, '', 0) });
   },
 };

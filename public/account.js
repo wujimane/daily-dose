@@ -1,9 +1,11 @@
 'use strict';
 // Accounts and end-to-end encrypted sync.
-// Your data is encrypted on this device with a random data key (DEK) before it is uploaded.
-// The DEK is stored on the server only in wrapped (encrypted) form:
-//   - once per passkey, wrapped with a secret only that passkey can produce (WebAuthn PRF), and
-//   - once with your recovery key, which is shown to you once and never sent to the server.
+// You sign in with your email (a one-time code, no password). Face ID is an optional shortcut.
+// Your data is encrypted on this phone with a random data key (DEK) before it is uploaded.
+// The server only ever holds the DEK in wrapped (encrypted) form:
+//   - per Face ID passkey, wrapped with a secret only that passkey can produce (WebAuthn PRF);
+//   - with your recovery key, if you create one (the key itself never leaves your phone);
+//   - briefly, encrypted to a new phone you approve from this one (ECDH key exchange).
 {
 const CONSENT_VERSION = '2026-12-beta';
 const te = new TextEncoder(), td = new TextDecoder();
@@ -13,6 +15,7 @@ const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': 
 const b64u = buf => btoa(String.fromCharCode(...new Uint8Array(buf))).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
 const unb64u = s => Uint8Array.from(atob(s.replace(/-/g, '+').replace(/_/g, '/') + '==='.slice((s.length + 3) % 4)), c => c.charCodeAt(0));
 const rand = n => crypto.getRandomValues(new Uint8Array(n));
+const sleep = ms => new Promise(r => setTimeout(r, ms));
 
 // ---- crypto ----
 async function hkdfKey(secret, info) {
@@ -76,6 +79,20 @@ async function prfFor(credId) {
   return prfOf(c);
 }
 
+// ---- device approval (ECDH P-256) ----
+const ECDH = { name: 'ECDH', namedCurve: 'P-256' };
+async function ecdhKey(priv, pubB64) {
+  const pub = await crypto.subtle.importKey('raw', unb64u(pubB64), ECDH, false, []);
+  const bits = new Uint8Array(await crypto.subtle.deriveBits({ name: 'ECDH', public: pub }, priv, 256));
+  return hkdfKey(bits, 'pair-wrap');
+}
+// A short number both phones show, so you can tell your request wasn't swapped for someone else's.
+async function matchCode(pubB64) {
+  const h = new Uint8Array(await crypto.subtle.digest('SHA-256', unb64u(pubB64)));
+  const n = String(((h[0] << 16) | (h[1] << 8) | h[2]) % 1e6).padStart(6, '0');
+  return n.slice(0, 3) + ' ' + n.slice(3);
+}
+
 // ---- server ----
 async function api(method, path, data) {
   const res = await fetch(path, { method, credentials: 'same-origin', headers: data ? { 'content-type': 'application/json' } : {}, body: data ? JSON.stringify(data) : undefined });
@@ -86,11 +103,15 @@ async function api(method, path, data) {
 }
 
 // ---- local account state ----
-let acct = { signedIn: false, version: 0, credId: null, lastSync: null };
-let dek = null, busy = false, msg = '', mode = '', pendingRk = null, dirty = false, timer = null;
+let acct = { signedIn: false, version: 0, credId: null, lastSync: null, email: '' };
+let info = {};               // from /api/me
+let dek = null, busy = false, msg = '', view = '', pendingRk = null, dirty = false, timer = null;
+let form = { email: '', screenCode: '' };
+let pairing = null;          // { id, token, priv, code, signedOut } while this phone waits for approval
 const saveAcct = () => DDStore.set('acct', acct).catch(() => {});
-
 async function setDek(raw) { dek = await importDek(raw); await DDStore.set('dek', dek); }
+const rawDek = async () => new Uint8Array(await crypto.subtle.exportKey('raw', dek));
+async function refreshInfo() { try { info = await api('GET', '/api/me'); if (info.email) acct.email = info.email; } catch (e) { /* offline */ } }
 
 // ---- sync ----
 function merge(local, remote) {
@@ -140,67 +161,134 @@ async function sync() {
   return syncing;
 }
 
-// ---- flows ----
-async function createAccount() {
-  if (!$('#consent')?.checked) { msg = 'Please tick the box to agree first.'; return render(); }
-  const raw = rand(32), rk = rand(20);
-  const rauth = b64u(await hkdfBits(rk, 'recovery-auth'));
-  const rwrap = await wrapStr(await hkdfKey(rk, 'recovery-wrap'), raw);
-  const { cid, options } = await api('POST', '/api/reg/options', { mode: 'new' });
-  const cred = await navigator.credentials.create({ publicKey: creationOptions(options) });
-  const { credId } = await api('POST', '/api/reg/verify', { cid, mode: 'new', response: regJSON(cred), consent: CONSENT_VERSION, rauth, rwrap });
-  await setDek(raw);
-  acct = { signedIn: true, version: 0, credId, lastSync: null };
+// ---- email sign-in ----
+async function emailStart(again) {
+  const e = again ? form.email : ($('#em')?.value || '').trim();
+  if (!e) { msg = 'Enter your email address.'; return; }
+  form.email = e;
+  const r = await api('POST', '/api/email/start', { email: e });
+  if (r.emailOff) { view = 'approve-signin'; msg = ''; return; }
+  form.screenCode = r.screenCode || '';
+  view = 'code'; msg = again ? 'New code sent.' : '';
+}
+async function emailVerify(withConsent) {
+  const code = withConsent ? form.code : ($('#code')?.value || '');
+  form.code = code;
+  if (withConsent && !$('#consent')?.checked) { msg = 'Please tick the box to agree first.'; return; }
+  const r = await api('POST', '/api/email/verify', { email: form.email, code, consent: withConsent ? CONSENT_VERSION : undefined });
+  if (r.needConsent) { view = 'consent'; msg = ''; return; }
+  acct = { signedIn: true, version: 0, credId: null, lastSync: null, email: form.email };
+  await saveAcct(); await refreshInfo();
+  form = { email: '', screenCode: '' };
+  if (r.created) {
+    // Brand-new account (or one with nothing stored yet): this phone makes the data key.
+    await setDek(rand(32)); view = 'welcome'; msg = '';
+    dirty = true; await sync();
+  } else if (dek) { view = ''; await sync(); }
+  else { view = 'unlock'; msg = ''; }
+}
+
+// ---- approve a new phone ----
+// On the NEW phone: ask an existing phone for the key (and, if signed out, for sign-in).
+async function pairStart() {
+  const kp = await crypto.subtle.generateKey(ECDH, true, ['deriveBits']);
+  const pub = b64u(await crypto.subtle.exportKey('raw', kp.publicKey));
+  const signedOut = !acct.signedIn;
+  const r = await api('POST', '/api/pair/start', { pub, email: signedOut ? form.email : undefined });
+  pairing = { id: r.id, token: r.token, priv: kp.privateKey, code: await matchCode(pub), signedOut };
+  view = 'waiting'; msg = ''; render();
+  const until = Date.now() + 10 * 60e3;
+  while (pairing && pairing.id === r.id && Date.now() < until) {
+    await sleep(2500);
+    if (!pairing || pairing.id !== r.id) return;
+    let s;
+    try { s = await api('POST', '/api/pair/status', { id: r.id, token: r.token }); } catch (e) { continue; }
+    if (s.status === 'pending') continue;
+    const p = pairing; pairing = null;
+    if (s.status !== 'approved') { view = acct.signedIn ? 'unlock' : 'approve-signin'; msg = s.status === 'denied' ? 'The request was declined on your other phone.' : 'The request expired. Try again.'; return; }
+    await setDek(await unwrapStr(await ecdhKey(p.priv, s.epub), s.wrap));
+    if (p.signedOut) acct = { signedIn: true, version: 0, credId: null, lastSync: null, email: form.email };
+    await saveAcct(); await refreshInfo();
+    view = ''; msg = 'This phone is approved and your data is unlocked.';
+    await sync(); return;
+  }
+  if (pairing && pairing.id === r.id) { pairing = null; view = acct.signedIn ? 'unlock' : 'approve-signin'; msg = 'The request expired. Try again.'; }
+}
+// On the EXISTING phone: look for requests and ask the user.
+const answered = new Set();
+let asking = false;
+async function checkRequests() {
+  if (!acct.signedIn || !dek || asking || document.hidden) return;
+  let r; try { r = await api('GET', '/api/pair/pending'); } catch (e) { return; }
+  const req = (r.requests || []).find(x => !answered.has(x.id));
+  if (!req) return;
+  asking = true;
+  const code = await matchCode(req.pub);
+  const dlg = document.createElement('div');
+  dlg.className = 'dlg on'; dlg.setAttribute('role', 'dialog'); dlg.setAttribute('aria-modal', 'true');
+  dlg.innerHTML = `<div class="box"><h2>Approve a new phone?</h2><p class="muted">A phone is asking to sign in to your Daily Dose account and unlock your data. Only approve it if it's yours and it shows this number:</p><p class="mcode">${esc(code)}</p><div class="acts" style="justify-content:center"><button class="btn" data-x="yes">Approve</button><button class="btn ghost" data-x="no">Decline</button></div></div>`;
+  document.body.appendChild(dlg);
+  dlg.querySelector('[data-x=yes]').focus();
+  const yes = await new Promise(res => dlg.addEventListener('click', e => { const b = e.target.closest('[data-x]'); if (b) res(b.dataset.x === 'yes'); }));
+  dlg.remove(); answered.add(req.id);
+  try {
+    if (yes) {
+      const kp = await crypto.subtle.generateKey(ECDH, true, ['deriveBits']);
+      const epub = b64u(await crypto.subtle.exportKey('raw', kp.publicKey));
+      await api('POST', '/api/pair/answer', { id: req.id, approve: true, epub, wrap: await wrapStr(await ecdhKey(kp.privateKey, req.pub), await rawDek()) });
+      DD.toast('New phone approved.');
+    } else { await api('POST', '/api/pair/answer', { id: req.id, approve: false }); DD.toast('Request declined.'); }
+  } catch (e) { DD.toast(e.message); }
+  asking = false;
+}
+
+// ---- recovery key ----
+async function makeRecovery() {
+  const rk = rand(20);
+  await api('POST', '/api/recovery/set', { rauth: b64u(await hkdfBits(rk, 'recovery-auth')), rwrap: await wrapStr(await hkdfKey(rk, 'recovery-wrap'), await rawDek()) });
   pendingRk = rkToText(rk); await DDStore.set('pendingRk', pendingRk);
-  await saveAcct();
-  await linkPasskey(credId, raw, prfOf(cred));
-  dirty = true; await sync();
+  await refreshInfo(); view = ''; msg = '';
 }
-// Store this passkey's wrapped copy of the data key so it can unlock your data on other devices.
-async function linkPasskey(credId, raw, prf) {
+async function useRecovery() {
+  const rk = rkFromText($('#rkin')?.value || '');
+  if (!rk) { msg = 'That doesn\'t look like a recovery key. It has 32 letters and numbers.'; return; }
+  const r = await api('POST', '/api/login/recovery', { rauth: b64u(await hkdfBits(rk, 'recovery-auth')) });
+  let raw;
+  try { raw = await unwrapStr(await hkdfKey(rk, 'recovery-wrap'), r.rwrap); } catch (e) { msg = 'That recovery key didn\'t unlock the data.'; return; }
+  await setDek(raw);
+  acct.signedIn = true; await saveAcct(); await refreshInfo();
+  view = ''; msg = 'Unlocked.'; await sync();
+}
+
+// ---- optional Face ID ----
+async function linkPasskey(credId, prf) {
   try { prf = prf || await prfFor(credId); } catch (e) { prf = null; }
-  if (!prf) { msg = 'Signed in. This device can\'t unlock with Face ID alone, so keep your recovery key for new devices.'; return; }
-  await api('POST', '/api/cred/wrap', { credId, wrap: await wrapStr(await hkdfKey(prf, 'passkey-wrap'), raw) });
+  if (!prf) return false;
+  await api('POST', '/api/cred/wrap', { credId, wrap: await wrapStr(await hkdfKey(prf, 'passkey-wrap'), await rawDek()) });
+  return true;
 }
-async function signIn() {
+async function addFaceId() {
+  const { cid, options } = await api('POST', '/api/reg/options', {});
+  const cred = await navigator.credentials.create({ publicKey: creationOptions(options) });
+  const { credId } = await api('POST', '/api/reg/verify', { cid, response: regJSON(cred) });
+  acct.credId = credId; await saveAcct();
+  const unlocks = await linkPasskey(credId, prfOf(cred));
+  await refreshInfo();
+  msg = unlocks ? 'Face ID is on. It signs you in and unlocks your data, including on new iPhones with the same Apple Account.' : 'Face ID sign-in is on for this phone.';
+}
+async function faceIdSignIn() {
   const { cid, options } = await api('POST', '/api/login/options', {});
   const cred = await navigator.credentials.get({ publicKey: requestOptions(options) });
   const r = await api('POST', '/api/login/verify', { cid, response: authJSON(cred) });
-  acct = { signedIn: true, version: 0, credId: r.credId, lastSync: null };
-  await saveAcct();
+  acct = { signedIn: true, version: 0, credId: r.credId, lastSync: null, email: '' };
+  await saveAcct(); await refreshInfo();
   const prf = prfOf(cred);
-  if (prf && r.wrap) {
-    try { await setDek(await unwrapStr(await hkdfKey(prf, 'passkey-wrap'), r.wrap)); } catch (e) { dek = null; }
-  }
-  if (!dek) { mode = 'unlock'; msg = 'Signed in. Enter your recovery key once to unlock your data on this device.'; return; }
-  await sync();
+  if (!dek && prf && r.wrap) { try { await setDek(await unwrapStr(await hkdfKey(prf, 'passkey-wrap'), r.wrap)); } catch (e) { /* fall through */ } }
+  if (!dek) { view = 'unlock'; msg = 'Signed in. Unlock your data on this phone once.'; return; }
+  view = ''; await sync();
 }
-async function recover(text, unlockOnly) {
-  const rk = rkFromText(text || '');
-  if (!rk) { msg = 'That doesn\'t look like a recovery key. It has 32 letters and numbers.'; return; }
-  let rwrap;
-  if (unlockOnly) { rwrap = (await api('POST', '/api/login/recovery', { rauth: b64u(await hkdfBits(rk, 'recovery-auth')) })).rwrap; }
-  else {
-    const r = await api('POST', '/api/login/recovery', { rauth: b64u(await hkdfBits(rk, 'recovery-auth')) });
-    rwrap = r.rwrap; acct = { signedIn: true, version: 0, credId: null, lastSync: null };
-  }
-  let raw;
-  try { raw = await unwrapStr(await hkdfKey(rk, 'recovery-wrap'), rwrap); } catch (e) { msg = 'That recovery key didn\'t unlock the data.'; return; }
-  await setDek(raw); acct.signedIn = true; await saveAcct();
-  if (unlockOnly && acct.credId) await linkPasskey(acct.credId, raw, null).catch(() => {});
-  mode = acct.credId ? '' : 'addkey';
-  msg = acct.credId ? '' : 'Unlocked. Add a passkey so next time Face ID is enough.';
-  await sync();
-}
-async function addPasskey() {
-  const { cid, options } = await api('POST', '/api/reg/options', { mode: 'add' });
-  const cred = await navigator.credentials.create({ publicKey: creationOptions(options) });
-  const { credId } = await api('POST', '/api/reg/verify', { cid, mode: 'add', response: regJSON(cred) });
-  acct.credId = credId; await saveAcct();
-  const raw = new Uint8Array(await crypto.subtle.exportKey('raw', dek));
-  await linkPasskey(credId, raw, prfOf(cred));
-  mode = ''; if (!msg) msg = 'Passkey added. Face ID will unlock your account on this device.';
-}
+
+// ---- sign out / delete ----
 async function signOut() {
   await api('POST', '/api/logout', {}).catch(() => {});
   await clearLocal(); msg = 'Signed out. Your meds and history stay on this phone.';
@@ -210,54 +298,75 @@ async function deleteAccount() {
   await clearLocal(); msg = 'Account deleted. Everything stored on our server is gone. Your data on this phone is untouched.';
 }
 async function clearLocal() {
-  acct = { signedIn: false, version: 0, credId: null, lastSync: null }; dek = null; pendingRk = null; mode = '';
+  acct = { signedIn: false, version: 0, credId: null, lastSync: null, email: '' }; dek = null; pendingRk = null; view = ''; info = {}; pairing = null;
   await Promise.all([DDStore.del('dek'), DDStore.del('pendingRk'), saveAcct()]).catch(() => {});
 }
 
-// ---- UI (the Account panel in Settings) ----
+// ---- UI: the Account panel in Settings ----
+const rkInput = '<label for="rkin">Recovery key</label><input id="rkin" autocomplete="off" autocapitalize="characters" spellcheck="false" placeholder="XXXX-XXXX-XXXX-XXXX-XXXX-XXXX-XXXX-XXXX">';
 function render() {
   const el = $('#acct'); if (!el) return;
   const note = msg ? `<p class="acct-msg" role="status">${esc(msg)}</p>` : '';
+  const faceOK = passkeysOK();
   let h = '<h3>Account &amp; sync</h3>';
   if (pendingRk) {
-    h += `<p style="margin:0">Your account is ready. This is your <b>recovery key</b>. It's the only way back into your data if you lose your passkey, and we can't reset it for you. Save it somewhere safe, like your password manager.</p>
-    <p class="rk" id="rk">${esc(pendingRk)}</p>
+    h += `<p style="margin:0">This is your <b>recovery key</b>. If you ever lose all your phones, it's the only way back into your data. We can't reset it for you. Save it somewhere safe, like your password manager.</p>
+    <p class="rk">${esc(pendingRk)}</p>
     <div class="acts"><button class="btn ghost" data-a="copyrk">Copy</button><button class="btn" data-a="rkdone">I've saved it</button></div>`;
-  } else if (acct.signedIn && mode === 'unlock') {
-    h += `${note}<label for="rkin">Recovery key</label><input id="rkin" autocomplete="off" autocapitalize="characters" spellcheck="false" placeholder="XXXX-XXXX-XXXX-XXXX-XXXX-XXXX-XXXX-XXXX">
-    <div class="acts"><button class="btn" data-a="unlock">Unlock</button><button class="btn ghost" data-a="signout">Sign out</button></div>`;
+  } else if (view === 'waiting' && pairing) {
+    h += `<p style="margin:0">Open Daily Dose on your other phone and approve the request. Check it shows this number:</p><p class="mcode">${esc(pairing.code)}</p><p class="muted" style="margin:0">Waiting for approval…</p>
+    <div class="acts"><button class="btn ghost" data-a="cancelpair">Cancel</button></div>`;
+  } else if (!acct.signedIn && view === 'code') {
+    h += `<p style="margin:0">Enter the 6-digit code sent to <b>${esc(form.email)}</b>.</p>`
+      + (form.screenCode ? `<p class="acct-msg">Email isn't connected yet, so here's your code: <b class="mono">${esc(form.screenCode)}</b></p>` : '')
+      + `<label for="code">Code</label><input id="code" inputmode="numeric" autocomplete="one-time-code" maxlength="6">${note}
+    <div class="acts"><button class="btn" data-a="verify">Continue</button><button class="btn ghost" data-a="resend">Send a new code</button><button class="btn ghost" data-a="back">Back</button></div>`;
+  } else if (!acct.signedIn && view === 'consent') {
+    h += `<p style="margin:0">Welcome! Before we create your account:</p>
+    <ul class="pts"><li>Your meds and dose history are encrypted on your phone before they sync. We can't read them.</li><li>We store your email address to sign you in. Nothing else about you.</li><li>Reminders will only ever carry a random ID, never a med name.</li><li>We never sell or share your data. No ads, no trackers.</li><li>You can delete your account any time here in Settings.</li></ul>
+    <label class="chk"><input type="checkbox" id="consent"> I agree to Daily Dose storing my encrypted health data this way.</label>${note}
+    <div class="acts"><button class="btn" data-a="consent">Create my account</button><button class="btn ghost" data-a="back">Cancel</button></div>`;
+  } else if (!acct.signedIn && view === 'approve-signin') {
+    h += `<p style="margin:0">${info.emailOn ? 'Signing in' : 'Email sign-in codes aren\'t switched on yet. To sign in'} to <b>${esc(form.email)}</b> on this phone, approve it from a phone that's already signed in, or use your recovery key.</p>${note}
+    <div class="acts"><button class="btn" data-a="pair">Approve from my other phone</button><button class="btn ghost" data-a="userk">Use recovery key</button><button class="btn ghost" data-a="back">Back</button></div>`;
+  } else if (view === 'recover') {
+    h += `<p style="margin:0">Enter the recovery key you saved when you set up your account.</p>${rkInput}${note}
+    <div class="acts"><button class="btn" data-a="recover">Unlock</button><button class="btn ghost" data-a="back">Back</button></div>`;
+  } else if (acct.signedIn && (!dek || view === 'unlock')) {
+    h += `<p style="margin:0">Signed in as <b>${esc(acct.email || info.email || '')}</b>. To unlock your meds and history on this phone, choose one:</p>${note}
+    <div class="acts"><button class="btn" data-a="pair">Approve from my other phone</button>${faceOK && info.passkeys ? '<button class="btn ghost" data-a="faceid">Use Face ID</button>' : ''}<button class="btn ghost" data-a="userk">Use recovery key</button></div>
+    <button class="linkbtn" data-a="signout">Sign out</button>`;
   } else if (acct.signedIn) {
     const when = acct.lastSync ? new Date(acct.lastSync).toLocaleString(undefined, { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' }) : 'not yet';
-    h += `<p style="margin:0">Signed in. Your meds and history are encrypted on this phone before they sync. Last synced: ${esc(when)}.</p>${note}
-    <div class="acts"><button class="btn ghost" data-a="sync">Sync now</button>${mode === 'addkey' || !acct.credId ? '<button class="btn" data-a="addkey">Add a passkey on this device</button>' : ''}<button class="btn ghost" data-a="signout">Sign out</button></div>
+    h += `<p style="margin:0">Signed in as <b>${esc(acct.email || info.email || '')}</b>. Encrypted sync is on. Last synced: ${esc(when)}.</p>${note}`;
+    if (view === 'welcome') h += `<p class="acct-msg">Your account is ready. Two optional extras below: a recovery key, so you can never get locked out, and Face ID for faster sign-in.</p>`;
+    h += `<div class="set"><span><b>Recovery key</b><br><span class="muted">${info.hasRecovery ? 'Saved. You can make a new one, which replaces the old key.' : 'None yet. Without one, losing all your phones means losing your data.'}</span></span><button class="btn ${info.hasRecovery ? 'ghost' : ''} small" data-a="mkrk">${info.hasRecovery ? 'Replace' : 'Create'}</button></div>`;
+    if (faceOK) h += `<div class="set"><span><b>Face ID sign-in</b><br><span class="muted">${acct.credId ? 'On for this phone.' : 'Sign in with a glance instead of an email code.'}</span></span>${acct.credId ? '<span class="soon">On</span>' : '<button class="btn ghost small" data-a="addface">Turn on</button>'}</div>`;
+    h += `<div class="acts"><button class="btn ghost" data-a="sync">Sync now</button><button class="btn ghost" data-a="signout">Sign out</button></div>
     <div class="acts"><button class="btn danger" data-a="delete" id="delacct">Delete account</button></div>`;
-  } else if (!passkeysOK()) {
-    h += `<p class="muted" style="margin:0">This browser doesn't support passkeys, so accounts aren't available here. Your data stays on this device.</p>`;
-  } else if (mode === 'recover') {
-    h += `${note}<label for="rkin">Recovery key</label><input id="rkin" autocomplete="off" autocapitalize="characters" spellcheck="false" placeholder="XXXX-XXXX-XXXX-XXXX-XXXX-XXXX-XXXX-XXXX">
-    <div class="acts"><button class="btn" data-a="recover">Sign in</button><button class="btn ghost" data-a="back">Back</button></div>`;
-  } else if (mode === 'create') {
-    h += `<p style="margin:0">Daily Dose will keep an encrypted copy of your meds and dose history on our server, so you can use it on other devices and never lose your streak.</p>
-    <ul class="pts"><li>It's encrypted on this phone with a key only you hold. We can't read it.</li><li>Reminders will only ever carry a random ID, never a med name.</li><li>We never sell or share your data. No ads, no trackers.</li><li>Delete your account any time here in Settings.</li></ul>
-    <label class="chk"><input type="checkbox" id="consent"> I agree to store my encrypted health data this way.</label>${note}
-    <div class="acts"><button class="btn" data-a="create">Create account with Face ID</button><button class="btn ghost" data-a="back">Back</button></div>`;
   } else {
-    h += `<p class="muted" style="margin:0">Right now your data is only on this phone. Create an account to sync between devices and keep a safe backup.</p>${note}
-    <div class="acts"><button class="btn" data-a="start">Create account</button><button class="btn ghost" data-a="signin">Sign in</button></div>
-    <button class="linkbtn" data-a="userk">Lost your passkey? Use your recovery key</button>`;
+    h += `<p class="muted" style="margin:0">Your data is only on this phone right now. Sign in or create an account with your email to sync between devices. No password needed.</p>
+    <label for="em">Email</label><input id="em" type="email" autocomplete="email" inputmode="email" value="${esc(form.email)}">${note}
+    <div class="acts"><button class="btn" data-a="email">Continue</button>${faceOK ? '<button class="btn ghost" data-a="faceid">Sign in with Face ID</button>' : ''}</div>
+    <button class="linkbtn" data-a="userk">Use a recovery key</button>`;
   }
   el.innerHTML = h;
+  if (view === 'welcome') view = '';
 }
 
 const actions = {
-  start: () => { mode = 'create'; msg = ''; },
-  back: () => { mode = ''; msg = ''; },
-  userk: () => { mode = 'recover'; msg = ''; },
-  create: createAccount,
-  signin: signIn,
-  recover: () => recover($('#rkin').value, false),
-  unlock: () => recover($('#rkin').value, true),
-  addkey: addPasskey,
+  email: () => emailStart(false),
+  resend: () => emailStart(true),
+  verify: () => emailVerify(false),
+  consent: () => emailVerify(true),
+  back: () => { view = ''; msg = ''; pairing = null; },
+  pair: pairStart,
+  cancelpair: () => { pairing = null; view = acct.signedIn ? 'unlock' : ''; msg = ''; },
+  userk: () => { view = 'recover'; msg = ''; },
+  recover: useRecovery,
+  mkrk: makeRecovery,
+  faceid: faceIdSignIn,
+  addface: addFaceId,
   sync: async () => { dirty = true; await sync(); if (!msg) DD.toast('Synced.'); },
   signout: signOut,
   copyrk: async () => { try { await navigator.clipboard.writeText(pendingRk); DD.toast('Recovery key copied.'); } catch (e) { DD.toast('Copy failed. Select the key and copy it.'); } },
@@ -269,15 +378,22 @@ const actions = {
   },
 };
 document.addEventListener('click', async e => {
-  const b = e.target.closest('#acct [data-a]'); if (!b || busy) return;
-  busy = true; b.disabled = true;
+  const b = e.target.closest('#acct [data-a]'); if (!b) return;
+  if (busy && b.dataset.a !== 'cancelpair') return;
+  busy = b.dataset.a !== 'pair'; b.disabled = true;
   try { const r = await actions[b.dataset.a](); if (r === 'keep') { busy = false; b.disabled = false; return; } }
   catch (err) {
     msg = err.name === 'NotAllowedError' || err.name === 'AbortError' ? 'Cancelled. Nothing was changed.'
-      : err.name === 'InvalidStateError' ? 'This device already has a passkey for your account.'
+      : err.name === 'InvalidStateError' ? 'Face ID is already set up for this account on this phone.'
       : err.message || 'Something went wrong.';
+    if (b.dataset.a === 'pair') { pairing = null; view = acct.signedIn ? 'unlock' : 'approve-signin'; }
   }
   busy = false; render();
+});
+document.addEventListener('keydown', e => {
+  if (e.key !== 'Enter') return;
+  const id = e.target.id, a = { em: 'email', code: 'verify', rkin: 'recover' }[id];
+  if (a) { e.preventDefault(); $(`#acct [data-a="${a}"]`)?.click(); }
 });
 
 window.DDSync = {
@@ -292,9 +408,13 @@ async function boot() {
     pendingRk = (await DDStore.get('pendingRk')) || null;
   } catch (e) { /* storage unavailable: stay local-only */ }
   render();
-  sync();
+  await refreshInfo();
+  if (acct.signedIn && info.signedIn === false) { await clearLocal(); msg = 'You were signed out. Sign in again to keep syncing.'; }
+  render();
+  sync(); checkRequests();
 }
 if (window.DD_READY) boot(); else document.addEventListener('dd-ready', boot, { once: true });
-document.addEventListener('visibilitychange', () => { if (!document.hidden) sync(); });
+document.addEventListener('visibilitychange', () => { if (!document.hidden) { sync(); checkRequests(); } });
 window.addEventListener('online', () => sync());
+setInterval(checkRequests, 8000);
 }

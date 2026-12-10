@@ -2,7 +2,7 @@
 
 A medication tracker you install to your phone's Home Screen. Daily streaks, streak freezes, milestone badges and a plant that grows as you stay consistent. Reminder times can vary within a window each day.
 
-Plain HTML, CSS and JavaScript in `public/`, plus a small Cloudflare Worker API in `src/worker.js` with a D1 database. Accounts use passkeys (Face ID), and data is end-to-end encrypted before it syncs. See [docs/privacy-and-security.md](docs/privacy-and-security.md).
+Plain HTML, CSS and JavaScript in `public/`, plus a small Cloudflare Worker API in `src/worker.js` with a D1 database. Accounts use email sign-in codes (no passwords) with optional Face ID, and data is end-to-end encrypted before it syncs. See [docs/privacy-and-security.md](docs/privacy-and-security.md).
 
 ## Deploy (Cloudflare Workers)
 
@@ -18,5 +18,5 @@ npx wrangler dev
 ## Later
 
 - Push notifications (needs a small Cloudflare Worker to send them).
-- Email backup for account recovery.
+- Real email delivery for sign-in codes (needs a domain).
 - Calendar sync (Google, Apple, Outlook) so reminders land before or after meetings.

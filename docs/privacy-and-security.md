@@ -6,9 +6,15 @@
 - Each account has a random data key. The server holds it only in wrapped (encrypted) form:
   - once per passkey, wrapped with a secret only that passkey can produce (WebAuthn PRF, unlocked by Face ID);
   - once with the recovery key, which is shown to the user once and never sent to the server.
-- Sign-in uses passkeys (no passwords). The recovery key also signs in and unlocks data on a new device.
+- Accounts are tied to an email address. Sign-in is a one-time 6-digit code (hashed on the server, 10-minute expiry, 5 tries). No passwords.
+- Face ID (a passkey) is optional, for faster sign-in. On Apple devices sharing an Apple Account it also unlocks data on a new phone.
+- A new phone gets the data key in one of three ways, none of which lets the server read it:
+  - **Approve from another phone:** the new phone sends an ECDH public key. The signed-in phone shows a 6-digit match number, and on approval encrypts the data key to that public key.
+  - **Recovery key:** optional, created in Settings. It also works as a sign-in on its own.
+  - **Face ID**, where the passkey has synced to the new phone.
+- Until real email is connected (`EMAIL_MODE=resend`), a code is shown on screen only when creating a new account. Signing in to an existing account then requires approval from a signed-in phone or the recovery key.
 - Sessions are HttpOnly, SameSite=Strict cookies on `/api`, stored hashed on the server, 90-day expiry.
-- Account deletion removes every row for the user (blob, passkeys, sessions, user).
+- Account deletion removes every row for the user (blob, passkeys, sessions, pending approvals, codes, user).
 - No analytics, ads or third-party scripts touch health data. Google Fonts is the only third-party request, and it carries no user data.
 
 ## Planned: private reminders
@@ -31,4 +37,5 @@ Push notifications will carry only a random dose ID. The service worker looks th
 - [ ] Written breach-response plan (who, what, notify within 60 days per HBNR)
 - [ ] Short review by a privacy lawyer
 - [ ] Rate limiting on the sign-in endpoints
-- [ ] Email backup for account recovery (needs an email provider)
+- [ ] Connect real email: buy a domain, set up Resend (or Cloudflare Email Service), set `EMAIL_MODE=resend`, `EMAIL_FROM`, and the `RESEND_KEY` secret
+- [ ] The email address is stored in plain text (needed to send codes). Mention it in the privacy policy.

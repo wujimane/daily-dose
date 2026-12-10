@@ -92,3 +92,9 @@ nav{position:fixed;left:0;right:0;bottom:0;background:var(--card);border-top:1px
 .chk{display:flex;gap:10px;align-items:flex-start;font-size:15px}.chk input{width:22px;min-height:22px;margin:2px 0 0;flex:none;accent-color:var(--leaf)}
 .linkbtn{background:none;border:0;color:var(--leafD);text-decoration:underline;font-size:15px;min-height:44px;padding:0;margin-top:6px;cursor:pointer}
 @media(prefers-color-scheme:dark){.linkbtn{color:var(--leaf)}}
+.dlg{position:fixed;inset:0;background:#0009;display:grid;place-items:center;padding:16px;z-index:10}
+.dlg .box{background:var(--card);border-radius:24px;padding:28px;max-width:380px;text-align:center}
+.mcode{font:700 36px/1.1 Fredoka,sans-serif;letter-spacing:.06em;margin:14px 0;color:var(--leafD)}
+@media(prefers-color-scheme:dark){.mcode{color:var(--leaf)}}
+.mono{font-family:ui-monospace,Menlo,monospace;letter-spacing:.08em}
+.set>.btn,.set>.soon{flex:none}
