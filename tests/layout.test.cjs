@@ -16,17 +16,29 @@ const audit = () => {
     if (/^(INPUT|SELECT|TEXTAREA|BUTTON|LABEL|A|DIV|P|H1|H2|H3|SPAN|B|DETAILS|SECTION|FORM)$/.test(el.tagName) && getComputedStyle(el).position !== 'absolute' && (r.right > prr + 1 || r.left < pl - 1)) bad.push(`${name(el)} sticks out of ${name(p)} by ${Math.round(Math.max(r.right - prr, pl - r.left))}px`);
     if (/^(SELECT|BUTTON)$/.test(el.tagName) && el.scrollWidth > el.clientWidth + 2) bad.push(`${name(el)} text clipped (${el.scrollWidth}>${el.clientWidth})`);
   }
+  // text contrast (WCAG AA: 4.5:1, or 3:1 for large/bold text)
+  const rgb = c => { const m = c.match(/[\d.]+/g) || [0, 0, 0, 0]; return { r: +m[0], g: +m[1], b: +m[2], a: m[3] === undefined ? 1 : +m[3] }; };
+  const lum = ({ r, g, b }) => { const f = v => { v /= 255; return v <= 0.03928 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4; }; return 0.2126 * f(r) + 0.7152 * f(g) + 0.0722 * f(b); };
+  const mix = (top, under) => ({ r: top.r * top.a + under.r * (1 - top.a), g: top.g * top.a + under.g * (1 - top.a), b: top.b * top.a + under.b * (1 - top.a), a: 1 });
+  const bgOf = el => { const layers = []; for (let e = el; e; e = e.parentElement) { const c = rgb(getComputedStyle(e).backgroundColor); if (c.a > 0) { layers.push(c); if (c.a >= 1) break; } } let base = { r: 255, g: 255, b: 255, a: 1 }; if (layers.length && layers[layers.length - 1].a < 1) base = rgb(getComputedStyle(document.body).backgroundColor); return layers.reverse().reduce((u, t) => mix(t, u), base); };
+  const own = el => [...el.childNodes].some(n => n.nodeType === 3 && n.textContent.trim()) || (/^(INPUT|TEXTAREA)$/.test(el.tagName) && (el.value || el.placeholder));
+  for (const el of document.querySelectorAll('body *')) {
+    if (!vis(el) || !own(el) || el.closest('svg, .cam, [aria-hidden=true]') || el.disabled) continue;
+    const st = getComputedStyle(el); if (parseFloat(st.opacity) < 0.5) continue;
+    const check = (color, what) => { const fg = mix(rgb(color), bgOf(el)), bg = bgOf(el); const L1 = lum(fg), L2 = lum(bg), ratio = (Math.max(L1, L2) + 0.05) / (Math.min(L1, L2) + 0.05); const size = parseFloat(st.fontSize), big = size >= 24 || (size >= 18.5 && +st.fontWeight >= 700); if (ratio < (big ? 3 : 4.5)) bad.push(`${name(el)} ${what}low contrast ${ratio.toFixed(1)}:1 "${(el.value || el.placeholder || el.textContent).trim().slice(0, 30)}"`); };
+    if (/^(INPUT|TEXTAREA)$/.test(el.tagName) && !el.value) check(getComputedStyle(el, '::placeholder').color, 'placeholder '); else check(st.color, '');
+  }
   return [...new Set(bad)];
 };
 (async () => {
   const b = await chromium.launch();
   let total = 0;
-  for (const width of [320, 390]) {
-    const ctx = await b.newContext({ viewport: { width, height: 700 }, isMobile: true, hasTouch: true, deviceScaleFactor: 1, userAgent: 'Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Mobile/15E148 Safari/604.1' });
+  for (const [width, scheme] of [[320, 'light'], [390, 'light'], [390, 'dark']]) {
+    const ctx = await b.newContext({ colorScheme: scheme, viewport: { width, height: 700 }, isMobile: true, hasTouch: true, deviceScaleFactor: 1, userAgent: 'Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Mobile/15E148 Safari/604.1' });
     await ctx.addInitScript(() => { navigator.mediaDevices.getUserMedia = async () => { const c = document.createElement('canvas'); c.width = 640; c.height = 480; c.getContext('2d').fillRect(0, 0, 9, 9); return c.captureStream(5); }; });
     const p = await ctx.newPage();
     const errs = []; p.on('pageerror', e => errs.push(e.message));
-    const check = async label => { await p.waitForTimeout(350); const bad = await p.evaluate(audit); total += bad.length; console.log(`${width} ${label}: ${bad.length ? 'FAIL\n   ' + bad.slice(0, 8).join('\n   ') : 'ok'}`); if (bad.length) await p.screenshot({ path: `${SP}bad-${width}-${label.replace(/\W+/g, '-')}.png` }); };
+    const check = async label => { await p.waitForTimeout(350); const bad = await p.evaluate(audit); total += bad.length; console.log(`${width} ${scheme} ${label}: ${bad.length ? 'FAIL\n   ' + bad.slice(0, 8).join('\n   ') : 'ok'}`); if (bad.length) await p.screenshot({ path: `${SP}bad-${width}-${scheme}-${label.replace(/\W+/g, '-')}.png` }); };
     await p.goto(BASE + '/'); await check('gate');
     await p.fill('#em', 'aud' + width + Date.now() + '@test.dev'); await p.click('[data-acct] [data-a=email]');
     await p.waitForSelector('[data-acct] b.mono'); await check('code');
@@ -52,7 +64,7 @@ const audit = () => {
     await p.goto(BASE + '/#garden'); await check('garden');
     await p.goto(BASE + '/#settings'); await check('settings');
     if (process.env.BASE) await p.evaluate(async () => fetch('/api/account', { method: 'DELETE' }));
-    console.log(width, 'errors', errs);
+    console.log(width, scheme, 'errors', errs);
     await ctx.close();
   }
   console.log('TOTAL PROBLEMS', total);

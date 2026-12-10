@@ -17,6 +17,12 @@
 - Account deletion removes every row for the user (blob, passkeys, sessions, pending approvals, codes, user).
 - No analytics, ads or third-party scripts touch health data. Google Fonts is the only third-party request, and it carries no user data.
 
+## Auto-lock
+
+- With Face ID on, the app locks after time away (default 5 minutes; Immediately, 1, 5, 15, 60 minutes or Off, per device). Unlocking is a fresh passkey sign-in checked by the server, limited to this device's passkey.
+- While locked, nothing behind the lock screen is shown, open sheets close, and requests to approve a new device wait until it's unlocked.
+- The lock is a screen lock: data saved on the device for offline use is not re-encrypted while locked.
+
 ## Scanning a bottle
 
 - Photos are read on the phone (barcode: ZXing; label text: Tesseract). They are never uploaded.

@@ -25,7 +25,8 @@ npx wrangler dev
 
 With `npm run dev` running in another terminal:
 
-- `npm run test:layout`: signs up a test account and checks every screen at 320px and 390px wide. Fails on anything that sticks out of its box or off the screen.
-- `npm run test:scan`: live camera barcode, reading a pharmacy label, and search results.
+- `npm run test:layout`: signs up a test account and checks every screen at 320px and 390px wide, in light and dark mode. Fails on anything that sticks out of its box or off the screen, and on text that is hard to read against its background.
+- `npm run test:scan`: live camera barcode and QR codes, reading a pharmacy label, and search results.
+- `npm run test:lock`: auto-lock with a simulated Face ID.
 
 Set `BASE=https://daily-dose.mkarstet.workers.dev` to run them against the live site; the test account is deleted at the end.

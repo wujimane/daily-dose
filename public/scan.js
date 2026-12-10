@@ -42,10 +42,27 @@ const q = s => encodeURIComponent(s);
 const today = () => { const d = new Date(); return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0'); };
 
 // Keep a trimmed copy of the label on the med, so it's readable offline.
+// The Medication Guide is the plain-language leaflet for patients. Split it at its question headings
+// ("What is the most important information I should know about …?", "How should I take …?").
+const FMT = 2; // bump when what's saved from a label changes, so saved labels are fetched again
+function guideFrom(arr) {
+  const t = (Array.isArray(arr) ? arr.join(' ') : String(arr || '')).replace(/\s+/g, ' ').trim();
+  if (!t) return null;
+  const re = /(?:^|[.:!)\]]\s+|\s)((?:What|Who|How|Can|Should|Is|Are|Do|Does|When|Where|Why)\b[^.?!]{8,160}\?)\s+/g;
+  const heads = []; let m;
+  while ((m = re.exec(t))) heads.push({ q: m[1].trim(), at: m.index + m[0].length, from: m.index + m[0].indexOf(m[1]) });
+  const out = [];
+  heads.forEach((h, i) => {
+    let body = t.slice(h.at, i + 1 < heads.length ? heads[i + 1].from : undefined).trim();
+    body = body.replace(/\s*(This Medication Guide has been approved|For more information,? (go to|call)|Manufactured (by|for):?|Distributed by:?|Revised:?)\b[\s\S]*$/i, '').trim();
+    if (body.length > 20 && !/^(what is in|what are the ingredients)/i.test(h.q)) out.push([h.q, body.length > CAP ? body.slice(0, CAP).replace(/\s+\S*$/, '') + '…' : body]);
+  });
+  return out.length ? out.slice(0, 12) : null;
+}
 function labelFrom(r) {
   const o = r.openfda || {};
   const sections = SECTIONS.map(([k, t]) => r[k] ? [t, clean(r[k], t)] : null).filter(x => x && x[1]);
-  return { at: today(), checked: today(), ver: String(r.version || '') + '/' + String(r.effective_time || ''), eff: fmtEff(r.effective_time), setId: r.set_id || o.spl_set_id?.[0] || '', brand: o.brand_name?.[0] || '', generic: o.generic_name?.[0] || '', maker: o.manufacturer_name?.[0] || '', sections };
+  return { fmt: FMT, guide: guideFrom(r.spl_medguide), at: today(), checked: today(), ver: String(r.version || '') + '/' + String(r.effective_time || ''), eff: fmtEff(r.effective_time), setId: r.set_id || o.spl_set_id?.[0] || '', brand: o.brand_name?.[0] || '', generic: o.generic_name?.[0] || '', maker: o.manufacturer_name?.[0] || '', sections };
 }
 const fmtEff = v => /^\d{8}$/.test(v || '') ? `${v.slice(0, 4)}-${v.slice(4, 6)}-${v.slice(6, 8)}` : '';
 const strengthOf = p => (p.active_ingredients || []).map(a => String(a.strength || '').replace(/\/1$|\/1 /g, ' ').replace(/\s+/g, ' ').trim().toLowerCase()).filter(Boolean).join(' / ');
@@ -110,7 +127,8 @@ async function byNames(words, text = '') {
     const row = { name, generic: isBrand ? title(gen) : '', brand: isBrand, dose: '', form, eff: r.effective_time || '', label: labelFrom(r),
       score: (hit < 0 ? 99 : hit) - (low && low.includes(name.toLowerCase()) ? 50 : 0) + (/,| and /i.test(gen) ? 0.5 : 0) + (isBrand ? 0.2 : 0) + (form ? 0 : 0.1) };
     const had = groups.get(key);
-    if (!had || row.eff > had.eff) groups.set(key, row);
+    const g = x => x.label.guide ? 1 : 0; // prefer a label that has the patient Medication Guide
+    if (!had || g(row) > g(had) || (g(row) === g(had) && row.eff > had.eff)) groups.set(key, row);
   }
   let out = [...groups.values()];
   // a label whose form couldn't be told joins a same-drug row that has one
@@ -132,7 +150,7 @@ async function shrink(file, max = 1600) {
 async function readBarcode(canvas) {
   await loadScript(abs('vendor/zxing.min.js'));
   const Z = window.ZXing, hints = new Map();
-  hints.set(Z.DecodeHintType.POSSIBLE_FORMATS, [Z.BarcodeFormat.UPC_A, Z.BarcodeFormat.EAN_13, Z.BarcodeFormat.DATA_MATRIX, Z.BarcodeFormat.CODE_128]);
+  hints.set(Z.DecodeHintType.POSSIBLE_FORMATS, [Z.BarcodeFormat.UPC_A, Z.BarcodeFormat.EAN_13, Z.BarcodeFormat.DATA_MATRIX, Z.BarcodeFormat.CODE_128, Z.BarcodeFormat.QR_CODE]);
   hints.set(Z.DecodeHintType.TRY_HARDER, true);
   const reader = new Z.MultiFormatReader(); reader.setHints(hints);
   const tryCanvas = c => {
@@ -160,6 +178,20 @@ async function readText(canvas, progress) {
 const STOP = new Set('take tablet tablets capsule capsules daily mouth once twice times every hours with without food water pharmacy refills refill quantity qty date rx only prescriber doctor generic substitute caution federal law prohibits transfer drug store patient expires discard after before bedtime morning evening store room temperature keep reach children directions orally each needed dose doses label warning may cause drowsiness alcohol avoid drinking manufacturer mfg ndc lot exp walgreens cvs walmart kroger rite aid costco target safeway publix'.split(' '));
 function nameWords(text) {
   return (text.match(/[A-Za-z][A-Za-z-]{3,}/g) || []).map(w => w.toLowerCase()).filter(w => !STOP.has(w));
+}
+// A QR code or other code that isn't a plain product barcode: look for a drug code (NDC) or a drug name inside it.
+// Links are never opened: only what's written in the code itself is used.
+function fromCode(code) {
+  const t = String(code || '');
+  const gs1 = /\/01\/(\d{14})\b/.exec(t), g = gs1 && ndcFrom('01' + gs1[1]);
+  if (g) return { list: productNdcs(g) };
+  const param = /[?&#]ndc\d*=([\d-]{10,13})/i.exec(t);
+  const hy = /(?:^|[^\d-])(\d{4,5})-(\d{3,4})-(\d{1,2})(?![\d-])/.exec(t);
+  const list = ndcInText(t) || (param && (/-/.test(param[1]) ? ndcInText('NDC ' + param[1]) : productNdcs(param[1].replace(/\D/g, '')))) || (hy && ndcInText('NDC ' + hy[1] + '-' + hy[2] + '-' + hy[3]));
+  if (list) return { list };
+  let host = ''; try { host = /^https?:/i.test(t) ? new URL(t).hostname.replace(/^www\./, '') : ''; } catch (e) {}
+  if (!host) { const name = drugName(t); if (name) return { name }; }
+  return { host };
 }
 function drugName(text) {
   for (const line of String(text).split(/\n/)) {
@@ -189,13 +221,13 @@ function results() {
 function renderScan(query = '') {
   const m = state.attachTo && DD.get().meds.find(x => x.id === state.attachTo);
   sheet(`<p class="rep-k">${m ? esc(m.name) : 'Add a med'}</p><h2 id="sc-t">${m ? 'Find its label' : 'Scan a medication'}</h2>
-  <div class="cam" id="sc-cam" hidden><video id="sc-v" playsinline muted autoplay></video><div class="cam-box"></div><p class="cam-hint" id="sc-hint" role="status">Fit the barcode in the box</p></div>
+  <div class="cam" id="sc-cam" hidden><video id="sc-v" playsinline muted autoplay></video><div class="cam-box"></div><p class="cam-hint" id="sc-hint" role="status">Point at a barcode or QR code, or tap Read the label</p></div>
   <div class="acts" id="sc-camacts">
-    <button class="btn" data-sc="cam" id="sc-start">Scan barcode</button>
     <button class="btn" data-sc="read" id="sc-read" hidden>Read the label</button>
+    <button class="btn" data-sc="cam" id="sc-start">Open camera</button>
     <label class="btn ghost" for="sc-file" style="display:inline-flex;align-items:center;margin:0">Use a photo</label><input type="file" id="sc-file" accept="image/*" hidden>
   </div>
-  <p class="muted" style="margin-top:4px">Point at the barcode on the box or bottle. A pharmacy sticker's barcode is usually the pharmacy's own, so for those tap <b>Read the label</b>.</p>
+  <p class="muted" style="margin-top:4px">On a pharmacy bottle, hold the label in view and tap <b>Read the label</b>. Barcodes and QR codes work when they carry the drug's code (most boxes from the drug maker do).</p>
   <label for="sc-q">Or search by name</label><div class="sc-search"><input id="sc-q" autocomplete="off" placeholder="e.g. sertraline" value="${esc(query || (m ? m.name : ''))}"><button class="btn ghost" data-sc="search">Search</button></div>
   <div id="sc-res">${results()}</div>
   <p class="sc-note">Nothing from the camera is saved or sent. Lookups go straight to the FDA's public drug database and include only the drug code or name.</p>
@@ -258,7 +290,7 @@ function stopCam() {
   if (!cam) return;
   clearTimeout(cam.timer); cam.stream.getTracks().forEach(t => t.stop()); cam = null;
   const box = $('#sc-cam'); if (box) box.hidden = true;
-  const st = $('#sc-start'), rd = $('#sc-read'); if (st) { st.hidden = false; st.textContent = 'Scan again'; } if (rd) rd.hidden = true;
+  const st = $('#sc-start'), rd = $('#sc-read'); if (st) { st.hidden = false; st.textContent = 'Open camera again'; } if (rd) rd.hidden = true;
 }
 // The part of the video frame under the on-screen box (the video fills its frame with object-fit: cover).
 function frame(onlyBox) {
@@ -278,7 +310,7 @@ function frame(onlyBox) {
 let liveReader = null;
 function decodeLive(c) {
   const Z = window.ZXing; if (!Z) return null;
-  if (!liveReader) { const h = new Map(); h.set(Z.DecodeHintType.POSSIBLE_FORMATS, [Z.BarcodeFormat.UPC_A, Z.BarcodeFormat.EAN_13, Z.BarcodeFormat.DATA_MATRIX, Z.BarcodeFormat.CODE_128]); liveReader = new Z.MultiFormatReader(); liveReader.setHints(h); }
+  if (!liveReader) { const h = new Map(); h.set(Z.DecodeHintType.POSSIBLE_FORMATS, [Z.BarcodeFormat.UPC_A, Z.BarcodeFormat.EAN_13, Z.BarcodeFormat.DATA_MATRIX, Z.BarcodeFormat.CODE_128, Z.BarcodeFormat.QR_CODE]); liveReader = new Z.MultiFormatReader(); liveReader.setHints(h); }
   try { return liveReader.decode(new Z.BinaryBitmap(new Z.HybridBinarizer(new Z.HTMLCanvasElementLuminanceSource(c)))).getText(); } catch (e) { return null; }
 }
 const hint = t => { const h = $('#sc-hint'); if (h) h.textContent = t; };
@@ -286,13 +318,17 @@ function tick() {
   if (!cam) return;
   const c = !state.busy && frame(true), code = c && decodeLive(c);
   if (code) {
-    const ndc = ndcFrom(code);
-    if (ndc) {
+    const ndc = ndcFrom(code), q = ndc ? null : fromCode(code);
+    if (ndc || q?.list || q?.name) {
       navigator.vibrate?.(60); stopCam();
-      run(async () => { const r = await fromNdc(ndc); if (!r.length) state.err = 'That barcode isn\'t in the FDA\'s database. Tap Scan again and try Read the label, or search by name.'; return r; });
+      run(async () => {
+        const r = ndc ? await fromNdc(ndc) : q.list ? await fromNdc('', q.list) : (setQuery(q.name.toLowerCase()), await searchName(q.name.toLowerCase()));
+        if (!r.length) state.err = 'That code isn\'t in the FDA\'s database. Tap Scan again and try Read the label, or search by name.';
+        return r;
+      });
       return;
     }
-    if (Date.now() - cam.lastHint > 3000) { cam.lastHint = Date.now(); hint('That looks like the pharmacy\'s barcode. Tap Read the label instead.'); }
+    if (Date.now() - cam.lastHint > 3000) { cam.lastHint = Date.now(); hint(q?.host ? `That QR code links to ${q.host}, not the drug's code. Tap Read the label instead.` : 'That looks like the pharmacy\'s own code. Tap Read the label instead.'); }
   }
   cam.timer = setTimeout(tick, 180);
 }
@@ -315,6 +351,38 @@ function pick(i) {
 }
 
 // ---- "About this med" ----
+// FDA label text arrives as one flat run (its layout is stripped). Make it readable: drop cross-references,
+// break at numbered subsections, topic labels ("Serotonin Syndrome:") and bullets, and keep paragraphs short.
+const sentence = t => t.toLowerCase().replace(/(^|[.!?]\s+)([a-z])/g, (m, a, b) => a + b.toUpperCase()).replace(/\b(ssris?|snris?|maois?|cyp\w+|ocd|mdd|hiv|fda|nsaids?|i|ii)\b/gi, w => w.toUpperCase());
+function readable(raw, boxed) {
+  let t = String(raw || '');
+  if (boxed) { const i = t.search(/\sWARNING:/); if (i > 40) t = t.slice(0, i); } // the label repeats the boxed warning in short form
+  t = t.replace(/\[\s*see [^\]]*\]/gi, '').replace(/\(\s*(see [^)]*|\d+(\.\d+)*(\s*,\s*\d+(\.\d+)*)*)\s*\)/gi, '')
+    .replace(/\s+([.,;:])/g, '$1').replace(/\s{2,}/g, ' ').trim();
+  let head = '';
+  const caps = /^(WARNING:?\s*)?([A-Z][A-Z0-9 ,'&/()-]{6,}?)(?=\s+[A-Z][a-z])/.exec(t); // ALL-CAPS heading at the start
+  if (caps) { head = sentence(caps[2].trim()); t = t.slice(caps[0].length).trim(); }
+  const parts = t
+    .replace(/\s*[•●▪■]\s*/g, '\n• ')
+    .replace(/\s(\d{1,2}\.\d{1,2})\s+(?=[A-Z])/g, '\n')                          // "17.1 General Information"
+    .replace(/\s(\d{1,2}\.)\s+(?=[A-Z])/g, '\n$1 ')                                // "2. Serotonin syndrome"
+    .replace(/(^|\n\d{1,2}\.\s+|[A-Za-z\])]\.\s+|\)\s+)([A-Z][A-Za-z0-9 ,'/()-]{2,70}?):\s+/g, (m, a, term) => term.split(' ').length > 9 ? m : /^\n\d/.test(a) ? `\n§${a.trim()} ${term}§ ` : `${a}\n§${term}§ `)
+    .split('\n').map(x => x.trim()).filter(Boolean);
+  const out = [];
+  for (const p of parts) {
+    if (p.startsWith('• ')) { out.push(`<li>${esc(p.slice(2))}</li>`); continue; }
+    let lead = '', body = p;
+    const m = /^§([^§]+)§\s*/.exec(p); if (m) { lead = `<b>${esc(m[1])}:</b> `; body = p.slice(m[0].length); }
+    // split long paragraphs into chunks of two or three sentences
+    const sents = body.match(/[^.!?]+(?:[.!?]+(?=\s+[A-Z(]|$)|$)/g) || [body];
+    let cur = lead;
+    for (const x of sents) { cur += esc(x.trim()) + ' '; if (cur.length > 280) { out.push(`<p>${cur.trim()}</p>`); cur = ''; } }
+    if (cur.trim()) out.push(`<p>${cur.trim()}</p>`);
+  }
+  const html = out.join('').replace(/(<li>.*?<\/li>)+/g, x => `<ul>${x}</ul>`);
+  return (head ? `<p class="lh">${esc(head)}</p>` : '') + html;
+}
+
 function about(id) {
   const m = DD.get().meds.find(x => x.id === id); if (!m) return;
   const L = m.label;
@@ -326,8 +394,11 @@ function about(id) {
   const boxed = L.sections.find(s => s[0] === 'Boxed warning'), rest = L.sections.filter(s => s !== boxed);
   sheet(`<p class="rep-k">About this med</p><h2 id="sc-t">${esc(m.name)}${m.dose ? ' ' + esc(m.dose) : ''}</h2>
   ${L.generic && plain(L.generic) !== plain(m.name) ? `<p class="muted">${esc(title(plain(L.generic)))}</p>` : ''}
-  ${boxed ? `<div class="boxed"><b>Boxed warning</b><p>${esc(boxed[1])}</p></div>` : ''}
-  <div class="secs">${rest.map(([t, x]) => `<details><summary>${esc(t)}</summary><p>${esc(x)}</p></details>`).join('') || '<p>No details in this label.</p>'}</div>
+  ${boxed ? `<div class="boxed"><b class="bw">⚠︎ Boxed warning</b>${readable(boxed[1], true)}</div>` : ''}
+  ${L.guide ? `<h3 class="sech">From the Medication Guide</h3><p class="muted">The plain-language guide for patients.</p>
+  <div class="secs">${L.guide.map(([t, x], i) => `<details${i === 0 ? ' open' : ''}><summary>${esc(t)}</summary><div class="sx">${readable(x)}</div></details>`).join('')}</div>
+  <details class="pro"><summary>Prescribing details (written for doctors)</summary><div class="secs">${rest.map(([t, x]) => `<details><summary>${esc(t)}</summary><div class="sx">${readable(x)}</div></details>`).join('')}</div></details>`
+  : `<div class="secs">${rest.map(([t, x]) => `<details><summary>${esc(t)}</summary><div class="sx">${readable(x)}</div></details>`).join('') || '<p>No details in this label.</p>'}</div>`}
   ${L.updated && daysSince(L.updated) <= 45 ? `<p class="sc-status">The FDA updated this label${L.eff ? ` (revised ${esc(L.eff)})` : ''}. What you see here is the new version.</p>` : ''}
   <p class="sc-note">From the FDA label${L.eff ? ` revised ${esc(L.eff)}` : ''}, last checked ${esc(L.checked || L.at)}. Sections are shortened.${L.setId ? ` <a href="https://dailymed.nlm.nih.gov/dailymed/lookup.cfm?setid=${encodeURIComponent(L.setId)}" target="_blank" rel="noopener">Read the full label on DailyMed</a>.` : ''} This isn't medical advice: follow your prescriber and pharmacist, and ask them about anything here.</p>
   <div class="acts" style="justify-content:center"><button class="btn ghost" data-sc="find" data-id="${esc(id)}">Update label</button><button class="btn" data-sc="close">Close</button></div>`);
@@ -361,7 +432,7 @@ async function refreshLabels() {
   if (refreshing || !navigator.onLine || document.body.classList.contains('gated')) return;
   refreshing = true;
   try {
-    const due = DD.get().meds.filter(m => m.label && m.label.setId && daysSince(m.label.checked || m.label.at) >= REFRESH_DAYS).slice(0, PER_VISIT);
+    const due = DD.get().meds.filter(m => m.label && m.label.setId && (m.label.fmt !== FMT || daysSince(m.label.checked || m.label.at) >= REFRESH_DAYS)).slice(0, PER_VISIT);
     for (const m of due) {
       const r = (await fda(`/label.json?search=${q(`set_id:"${m.label.setId}"`)}&limit=1`).catch(() => null));
       if (r === null) break; // offline or FDA down: try another day
@@ -369,6 +440,7 @@ async function refreshLabels() {
       if (r[0]) {
         const fresh = labelFrom(r[0]);
         if (fresh.ver !== cur.label.ver) DD.setLabel(m.id, Object.assign(fresh, { updated: today() }), true);
+        else if (cur.label.fmt !== FMT) DD.setLabel(m.id, Object.assign(fresh, { updated: cur.label.updated }), true);
         else DD.setLabel(m.id, Object.assign({}, cur.label, { checked: today() }), true);
       } else DD.setLabel(m.id, Object.assign({}, cur.label, { checked: today() }), true);
     }
@@ -378,5 +450,5 @@ const kick = () => setTimeout(refreshLabels, 4000);
 if (window.DD_READY) kick(); else document.addEventListener('dd-ready', kick, { once: true });
 document.addEventListener('visibilitychange', () => { if (!document.hidden) kick(); });
 
-window.DDScan = { open, about, _test: { refreshLabels, fromText, drugName, ndcInText, ndcFrom, productNdcs, byNdc, byNames, nameWords, strengthIn, labelFrom, readBarcode, shrink } };
+window.DDScan = { open, about, _test: { guideFrom, readable, fromCode, refreshLabels, fromText, drugName, ndcInText, ndcFrom, productNdcs, byNdc, byNames, nameWords, strengthIn, labelFrom, readBarcode, shrink } };
 }

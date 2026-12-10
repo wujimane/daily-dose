@@ -9,7 +9,7 @@ const fs = require('fs');
   await ctx.addInitScript(() => {
     navigator.mediaDevices.getUserMedia = async () => {
       const c = document.createElement('canvas'); c.width = 1280; c.height = 960; const x = c.getContext('2d');
-      const draw = () => { x.fillStyle = '#fff'; x.fillRect(0, 0, 1280, 960); const i = window.__camImg; if (i && i.complete) { const w = 1100, h = w * i.height / i.width; x.drawImage(i, (1280 - w) / 2, (960 - h) / 2, w, h); } requestAnimationFrame(draw); };
+      const draw = () => { x.fillStyle = '#fff'; x.fillRect(0, 0, 1280, 960); const i = window.__camImg; if (i && i.complete) { const w = Math.min(1100, 560 * i.width / i.height), h = w * i.height / i.width; x.drawImage(i, (1280 - w) / 2, (960 - h) / 2, w, h); } requestAnimationFrame(draw); };
       draw(); return c.captureStream(15);
     };
   });
@@ -77,6 +77,28 @@ const fs = require('fs');
   await p.click('#sc-read'); await done();
   r = await rows(); console.log('label+ndc', r);
   ok(r.length === 1 && /fluoxetine 20 mg/i.test(r[0]), 'printed NDC → exact product');
+
+  // QR codes (pharmacy labels): one carrying an NDC, one that's only a link
+  const qr = async (text, file) => {
+    const d = await p.evaluate(async text => {
+      if (!window.ZXing) await new Promise(r => { const s = document.createElement('script'); s.src = 'vendor/zxing.min.js'; s.onload = r; document.head.appendChild(s); });
+      const m = new ZXing.QRCodeWriter().encode(text, ZXing.BarcodeFormat.QR_CODE, 0, 0, new Map()), n = m.getWidth(), k = 12, c = document.createElement('canvas');
+      c.width = c.height = (n + 8) * k; const x = c.getContext('2d'); x.fillStyle = '#fff'; x.fillRect(0, 0, c.width, c.height); x.fillStyle = '#000';
+      for (let i = 0; i < n; i++) for (let j = 0; j < n; j++) if (m.get(i, j)) x.fillRect((i + 4) * k, (j + 4) * k, k, k);
+      return c.toDataURL();
+    }, text);
+    fs.writeFileSync(SP + file, Buffer.from(d.split(',')[1], 'base64'));
+  };
+  const u2 = await p.evaluate(() => ({ a: DDScan._test.fromCode('https://rx.example.com/info?ndc=59651-0899-00&rx=1234567'), b: DDScan._test.fromCode('https://www.examplepharmacy.com/refill/8812345'), c: DDScan._test.fromCode('RX 1234567') }));
+  ok(u2.a.list && u2.a.list[0] === '59651-0899' && u2.b.host === 'examplepharmacy.com' && !u2.c.list, 'QR contents parsed: ' + JSON.stringify(u2));
+  await qr('https://rx.example.com/info?ndc=59651-0899-00&rx=1234567', 'qr1.png');
+  await qr('https://www.examplepharmacy.com/refill/8812345', 'qr2.png');
+  await setCam('qr1.png'); await p.click('#sc-start'); await done();
+  r = await rows(); ok(r.length === 1 && /fluoxetine 20 mg/i.test(r[0]), 'QR with drug code → exact: ' + r[0]);
+  await setCam('qr2.png'); await p.click('#sc-start');
+  await p.waitForFunction(() => /links to examplepharmacy\.com/.test(document.querySelector('#sc-hint')?.textContent || ''), null, { timeout: 15000 }).then(() => ok(true, 'QR link → hint names the site, nothing opened')).catch(() => ok(false, 'QR link hint'));
+  await p.screenshot({ path: SP + 'c3-qrlink.png' });
+  await p.click('[data-sc=close]'); await p.click('#scanbtn');
 
   // name search grouping
   await p.fill('#sc-q', 'fluoxetine'); await p.click('[data-sc=search]'); await done();

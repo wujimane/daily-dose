@@ -6,7 +6,8 @@
     "dev": "wrangler dev",
     "deploy": "wrangler deploy",
     "test:layout": "node tests/layout.test.cjs",
-    "test:scan": "node tests/scan.test.cjs"
+    "test:scan": "node tests/scan.test.cjs",
+    "test:lock": "node tests/lock.test.cjs"
   },
   "dependencies": {
     "@simplewebauthn/server": "14.2.0"

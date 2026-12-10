@@ -105,10 +105,10 @@ async function api(method, path, data) {
 // ---- local account state ----
 let acct = { signedIn: false, version: 0, credId: null, lastSync: null, email: '' };
 let info = {};               // from /api/me
-let dek = null, busy = false, msg = '', view = '', pendingRk = null, dirty = false, timer = null;
+let dek = null, busy = false, msg = '', view = '', pendingRk = null, dirty = false, timer = null, locked = false;
 let form = { email: '', screenCode: '' };
 let onboarding = false;     // just signed up: show the optional extras before entering the app
-let pairing = null;          // { id, token, priv, code, signedOut } while this phone waits for approval
+let pairing = null;          // { id, token, priv, code, signedOut } while this device waits for approval
 const saveAcct = () => DDStore.set('acct', acct).catch(() => {});
 async function setDek(raw) { dek = await importDek(raw); await DDStore.set('dek', dek); }
 const rawDek = async () => new Uint8Array(await crypto.subtle.exportKey('raw', dek));
@@ -208,11 +208,11 @@ async function pairStart() {
     try { s = await api('POST', '/api/pair/status', { id: r.id, token: r.token }); } catch (e) { continue; }
     if (s.status === 'pending') continue;
     const p = pairing; pairing = null;
-    if (s.status !== 'approved') { view = acct.signedIn ? 'unlock' : 'approve-signin'; msg = s.status === 'denied' ? 'The request was declined on your other phone.' : 'The request expired. Try again.'; return; }
+    if (s.status !== 'approved') { view = acct.signedIn ? 'unlock' : 'approve-signin'; msg = s.status === 'denied' ? 'The request was declined on your other device.' : 'The request expired. Try again.'; return; }
     await setDek(await unwrapStr(await ecdhKey(p.priv, s.epub), s.wrap));
     if (p.signedOut) acct = { signedIn: true, version: 0, credId: null, lastSync: null, email: form.email };
     await saveAcct(); await refreshInfo();
-    view = ''; msg = 'This phone is approved and your data is unlocked.';
+    view = ''; msg = 'This device is approved and your data is unlocked.';
     await sync(); return;
   }
   if (pairing && pairing.id === r.id) { pairing = null; view = acct.signedIn ? 'unlock' : 'approve-signin'; msg = 'The request expired. Try again.'; }
@@ -221,7 +221,7 @@ async function pairStart() {
 const answered = new Set();
 let asking = false;
 async function checkRequests() {
-  if (!acct.signedIn || !dek || asking || document.hidden) return;
+  if (!acct.signedIn || !dek || asking || locked || document.hidden) return;
   let r; try { r = await api('GET', '/api/pair/pending'); } catch (e) { return; }
   const req = (r.requests || []).find(x => !answered.has(x.id));
   if (!req) return;
@@ -229,7 +229,7 @@ async function checkRequests() {
   const code = await matchCode(req.pub);
   const dlg = document.createElement('div');
   dlg.className = 'dlg on'; dlg.setAttribute('role', 'dialog'); dlg.setAttribute('aria-modal', 'true');
-  dlg.innerHTML = `<div class="box"><h2>Approve a new phone?</h2><p class="muted">A phone is asking to sign in to your Daily Dose account and unlock your data. Only approve it if it's yours and it shows this number:</p><p class="mcode">${esc(code)}</p><div class="acts" style="justify-content:center"><button class="btn" data-x="yes">Approve</button><button class="btn ghost" data-x="no">Decline</button></div></div>`;
+  dlg.innerHTML = `<div class="box"><h2>Approve a new device?</h2><p class="muted">A device is asking to sign in to your Daily Dose account and unlock your data. Only approve it if it's yours and it shows this number:</p><p class="mcode">${esc(code)}</p><div class="acts" style="justify-content:center"><button class="btn" data-x="yes">Approve</button><button class="btn ghost" data-x="no">Decline</button></div></div>`;
   document.body.appendChild(dlg);
   dlg.querySelector('[data-x=yes]').focus();
   const yes = await new Promise(res => dlg.addEventListener('click', e => { const b = e.target.closest('[data-x]'); if (b) res(b.dataset.x === 'yes'); }));
@@ -239,7 +239,7 @@ async function checkRequests() {
       const kp = await crypto.subtle.generateKey(ECDH, true, ['deriveBits']);
       const epub = b64u(await crypto.subtle.exportKey('raw', kp.publicKey));
       await api('POST', '/api/pair/answer', { id: req.id, approve: true, epub, wrap: await wrapStr(await ecdhKey(kp.privateKey, req.pub), await rawDek()) });
-      DD.toast('New phone approved.');
+      DD.toast('New device approved.');
     } else { await api('POST', '/api/pair/answer', { id: req.id, approve: false }); DD.toast('Request declined.'); }
   } catch (e) { DD.toast(e.message); }
   asking = false;
@@ -259,7 +259,7 @@ async function useRecovery() {
   let raw;
   try { raw = await unwrapStr(await hkdfKey(rk, 'recovery-wrap'), r.rwrap); } catch (e) { msg = 'That recovery key didn\'t unlock the data.'; return; }
   await setDek(raw);
-  acct.signedIn = true; await saveAcct(); await refreshInfo();
+  acct.signedIn = true; locked = false; await saveAcct(); await refreshInfo();
   view = ''; msg = 'Unlocked.'; await sync();
 }
 
@@ -274,10 +274,10 @@ async function addFaceId() {
   const { cid, options } = await api('POST', '/api/reg/options', {});
   const cred = await navigator.credentials.create({ publicKey: creationOptions(options) });
   const { credId } = await api('POST', '/api/reg/verify', { cid, response: regJSON(cred) });
-  acct.credId = credId; await saveAcct();
+  acct.credId = credId; if (acct.lock == null) acct.lock = 5; await saveAcct();
   const unlocks = await linkPasskey(credId, prfOf(cred));
   await refreshInfo();
-  msg = unlocks ? 'Face ID is on. It signs you in and unlocks your data, including on new iPhones with the same Apple Account.' : 'Face ID sign-in is on for this phone.';
+  msg = unlocks ? 'Face ID is on. It signs you in and unlocks your data, including on new iPhones with the same Apple Account.' : 'Face ID sign-in is on for this device.';
 }
 async function faceIdSignIn() {
   const { cid, options } = await api('POST', '/api/login/options', {});
@@ -287,21 +287,41 @@ async function faceIdSignIn() {
   await saveAcct(); await refreshInfo();
   const prf = prfOf(cred);
   if (!dek && prf && r.wrap) { try { await setDek(await unwrapStr(await hkdfKey(prf, 'passkey-wrap'), r.wrap)); } catch (e) { /* fall through */ } }
-  if (!dek) { view = 'unlock'; msg = 'Signed in. Unlock your data on this phone once.'; return; }
+  if (!dek) { view = 'unlock'; msg = 'Signed in. Unlock your data on this device once.'; return; }
   view = ''; await sync();
+}
+
+// ---- auto-lock: after time away, ask for Face ID before showing anything ----
+// Per device. Needs Face ID on this device, since the other ways in (approval from another device, recovery key)
+// are too slow for every open. Unlocking is a real sign-in checked by the server, with this device's passkey.
+const LOCKS = [[0, 'Immediately'], [1, 'After 1 minute'], [5, 'After 5 minutes'], [15, 'After 15 minutes'], [60, 'After 1 hour'], [-1, 'Off']];
+const lockMins = () => acct.credId ? (acct.lock ?? 5) : -1;
+const lockable = () => acct.signedIn && dek && !onboarding && lockMins() >= 0;
+async function noteAway() { if (lockable()) { await DDStore.set('awayAt', Date.now()).catch(() => {}); if (lockMins() === 0) { locked = true; render(); } } }
+async function checkLock() {
+  if (!lockable() || locked) return;
+  const away = await DDStore.get('awayAt').catch(() => null);
+  if (!away || Date.now() - away >= lockMins() * 60000) { locked = true; msg = ''; render(); }
+}
+async function unlockFaceId() {
+  const { cid, options } = await api('POST', '/api/login/options', {});
+  const cred = await navigator.credentials.get({ publicKey: requestOptions(options, acct.credId) });
+  await api('POST', '/api/login/verify', { cid, response: authJSON(cred) });
+  locked = false; msg = ''; view = ''; await DDStore.set('awayAt', Date.now()).catch(() => {});
+  sync();
 }
 
 // ---- sign out / delete ----
 async function signOut() {
   await api('POST', '/api/logout', {}).catch(() => {});
-  await clearLocal(); msg = 'Signed out. Your meds and history stay on this phone.';
+  await clearLocal(); msg = 'Signed out. Your meds and history stay on this device.';
 }
 async function deleteAccount() {
   await api('DELETE', '/api/account');
-  await clearLocal(); msg = 'Account deleted. Everything stored on our server is gone. Your data on this phone is untouched.';
+  await clearLocal(); msg = 'Account deleted. Everything stored on our server is gone. Your data on this device is untouched.';
 }
 async function clearLocal() {
-  acct = { signedIn: false, version: 0, credId: null, lastSync: null, email: '' }; dek = null; pendingRk = null; view = ''; info = {}; pairing = null; onboarding = false;
+  acct = { signedIn: false, version: 0, credId: null, lastSync: null, email: '' }; dek = null; pendingRk = null; view = ''; locked = false; info = {}; pairing = null; onboarding = false;
   await Promise.all([DDStore.del('dek'), DDStore.del('pendingRk'), saveAcct()]).catch(() => {});
 }
 
@@ -310,8 +330,9 @@ const rkInput = '<label for="rkin">Recovery key</label><input id="rkin" autocomp
 // Until you're signed in and your data is unlocked, the whole app is covered by a welcome screen.
 let wasGated = null;
 function render() {
-  const gated = !acct.signedIn || !dek || onboarding;
+  const gated = !acct.signedIn || !dek || onboarding || locked;
   document.body.classList.toggle('gated', gated);
+  if (locked) { const r = $('#rep'); if (r && !r.hidden) { r.hidden = true; r.innerHTML = ''; document.body.classList.remove('noscroll'); } document.querySelectorAll('.dlg').forEach(d => d.remove()); $('#cel')?.classList.remove('on'); }
   document.body.classList.remove('booting');
   if (wasGated && !gated) { if (location.hash !== '#today') location.hash = '#today'; window.scrollTo(0, 0); if (window.DDGarden) setTimeout(DDGarden.checkReports, 800); }
   wasGated = gated;
@@ -320,15 +341,19 @@ function render() {
   if (!el) return;
   const note = msg ? `<p class="acct-msg" role="status">${esc(msg)}</p>` : '';
   const faceOK = passkeysOK();
-  const extras = () => `<div class="set"><span><b>Recovery key</b><br><span class="muted">${info.hasRecovery ? 'Saved. You can make a new one, which replaces the old key.' : 'None yet. Without one, losing all your phones means losing your data.'}</span></span><button class="btn ${info.hasRecovery ? 'ghost' : ''} small" data-a="mkrk">${info.hasRecovery ? 'Replace' : 'Create'}</button></div>`
-    + (faceOK ? `<div class="set"><span><b>Face ID sign-in</b><br><span class="muted">${acct.credId ? 'On for this phone.' : 'Sign in with a glance instead of an email code.'}</span></span>${acct.credId ? '<span class="soon">On</span>' : '<button class="btn ghost small" data-a="addface">Turn on</button>'}</div>` : '');
+  const extras = () => `<div class="set"><span><b>Recovery key</b><br><span class="muted">${info.hasRecovery ? 'Saved. You can make a new one, which replaces the old key.' : 'None yet. Without one, losing all your devices means losing your data.'}</span></span><button class="btn ${info.hasRecovery ? 'ghost' : ''} small" data-a="mkrk">${info.hasRecovery ? 'Replace' : 'Create'}</button></div>`
+    + (faceOK ? `<div class="set"><span><b>Face ID sign-in</b><br><span class="muted">${acct.credId ? 'On for this device.' : 'Sign in with a glance instead of an email code.'}</span></span>${acct.credId ? '<span class="soon">On</span>' : '<button class="btn ghost small" data-a="addface">Turn on</button>'}</div>` : '');
   let h = gated ? '' : '<h3>Account &amp; sync</h3>';
-  if (pendingRk) {
-    h += `<p style="margin:0">This is your <b>recovery key</b>. If you ever lose all your phones, it's the only way back into your data. We can't reset it for you. Save it somewhere safe, like your password manager.</p>
+  if (locked && view !== 'recover') {
+    h += `<h2>Daily Dose is locked</h2><p style="margin:0">Signed in as <b>${esc(acct.email || info.email || '')}</b>. Unlock with Face ID to see your meds.</p>${note}
+    <div class="acts"><button class="btn" data-a="unlock">Unlock with Face ID</button></div>
+    <button class="linkbtn" data-a="userk">Use recovery key</button> <button class="linkbtn" data-a="signout">Sign out</button>`;
+  } else if (pendingRk) {
+    h += `<p style="margin:0">This is your <b>recovery key</b>. If you ever lose all your devices, it's the only way back into your data. We can't reset it for you. Save it somewhere safe, like your password manager.</p>
     <p class="rk">${esc(pendingRk)}</p>
     <div class="acts"><button class="btn ghost" data-a="copyrk">Copy</button><button class="btn" data-a="rkdone">I've saved it</button></div>`;
   } else if (view === 'waiting' && pairing) {
-    h += `<p style="margin:0">Open Daily Dose on your other phone and approve the request. Check it shows this number:</p><p class="mcode">${esc(pairing.code)}</p><p class="muted" style="margin:0">Waiting for approval…</p>
+    h += `<p style="margin:0">Open Daily Dose on your other device and approve the request. Check it shows this number:</p><p class="mcode">${esc(pairing.code)}</p><p class="muted" style="margin:0">Waiting for approval…</p>
     <div class="acts"><button class="btn ghost" data-a="cancelpair">Cancel</button></div>`;
   } else if (!acct.signedIn && view === 'code') {
     h += `<p style="margin:0">Enter the 6-digit code sent to <b>${esc(form.email)}</b>.</p>`
@@ -337,18 +362,18 @@ function render() {
     <div class="acts"><button class="btn" data-a="verify">Continue</button><button class="btn ghost" data-a="resend">Send a new code</button><button class="btn ghost" data-a="back">Back</button></div>`;
   } else if (!acct.signedIn && view === 'consent') {
     h += `<p style="margin:0">Welcome! Before we create your account:</p>
-    <ul class="pts"><li>Your meds and dose history are encrypted on your phone before they sync. We can't read them.</li><li>We store your email address to sign you in. Nothing else about you.</li><li>Reminders will only ever carry a random ID, never a med name.</li><li>We never sell or share your data. No ads, no trackers.</li><li>You can delete your account any time here in Settings.</li></ul>
+    <ul class="pts"><li>Your meds and dose history are encrypted on your device before they sync. We can't read them.</li><li>We store your email address to sign you in. Nothing else about you.</li><li>Reminders will only ever carry a random ID, never a med name.</li><li>We never sell or share your data. No ads, no trackers.</li><li>You can delete your account any time here in Settings.</li></ul>
     <label class="chk"><input type="checkbox" id="consent"> I agree to Daily Dose storing my encrypted health data this way.</label>${note}
     <div class="acts"><button class="btn" data-a="consent">Create my account</button><button class="btn ghost" data-a="back">Cancel</button></div>`;
   } else if (!acct.signedIn && view === 'approve-signin') {
-    h += `<p style="margin:0">${info.emailOn ? 'Signing in' : 'Email sign-in codes aren\'t switched on yet. To sign in'} to <b>${esc(form.email)}</b> on this phone, approve it from a phone that's already signed in, or use your recovery key.</p>${note}
-    <div class="acts"><button class="btn" data-a="pair">Approve from my other phone</button><button class="btn ghost" data-a="userk">Use recovery key</button><button class="btn ghost" data-a="back">Back</button></div>`;
+    h += `<p style="margin:0">${info.emailOn ? 'Signing in' : 'Email sign-in codes aren\'t switched on yet. To sign in'} to <b>${esc(form.email)}</b> on this device, approve it from a device that's already signed in, or use your recovery key.</p>${note}
+    <div class="acts"><button class="btn" data-a="pair">Approve from my other device</button><button class="btn ghost" data-a="userk">Use recovery key</button><button class="btn ghost" data-a="back">Back</button></div>`;
   } else if (view === 'recover') {
     h += `<p style="margin:0">Enter the recovery key you saved when you set up your account.</p>${rkInput}${note}
     <div class="acts"><button class="btn" data-a="recover">Unlock</button><button class="btn ghost" data-a="back">Back</button></div>`;
   } else if (acct.signedIn && (!dek || view === 'unlock')) {
-    h += `<p style="margin:0">Signed in as <b>${esc(acct.email || info.email || '')}</b>. To unlock your meds and history on this phone, choose one:</p>${note}
-    <div class="acts"><button class="btn" data-a="pair">Approve from my other phone</button>${faceOK && info.passkeys ? '<button class="btn ghost" data-a="faceid">Use Face ID</button>' : ''}<button class="btn ghost" data-a="userk">Use recovery key</button></div>
+    h += `<p style="margin:0">Signed in as <b>${esc(acct.email || info.email || '')}</b>. To unlock your meds and history on this device, choose one:</p>${note}
+    <div class="acts"><button class="btn" data-a="pair">Approve from my other device</button>${faceOK && info.passkeys ? '<button class="btn ghost" data-a="faceid">Use Face ID</button>' : ''}<button class="btn ghost" data-a="userk">Use recovery key</button></div>
     <button class="linkbtn" data-a="signout">Sign out</button>`;
   } else if (acct.signedIn && onboarding) {
     h += `<h2>You're all set</h2><p style="margin:0">Your account is ready and encrypted sync is on. Two optional extras you can also set up later in Settings:</p>${note}${extras()}
@@ -357,11 +382,12 @@ function render() {
     const when = acct.lastSync ? new Date(acct.lastSync).toLocaleString(undefined, { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' }) : 'not yet';
     h += `<p style="margin:0">Signed in as <b>${esc(acct.email || info.email || '')}</b>. Encrypted sync is on. Last synced: ${esc(when)}.</p>${note}`;
     h += extras();
+    if (faceOK) h += `<div class="set"><span><b>Auto-lock</b><br><span class="muted">${acct.credId ? 'Ask for Face ID when you come back to the app.' : 'Turn on Face ID sign-in to lock the app when you leave it.'}</span></span>${acct.credId ? `<select id="locksel" aria-label="Auto-lock" style="width:auto;margin:0">${LOCKS.map(([v, t]) => `<option value="${v}"${v === lockMins() ? ' selected' : ''}>${t}</option>`).join('')}</select>` : ''}</div>`;
     h += `<div class="acts"><button class="btn ghost" data-a="sync">Sync now</button><button class="btn ghost" data-a="signout">Sign out</button></div>
     <div class="acts"><button class="btn danger" data-a="delete" id="delacct">Delete account</button></div>`;
   } else {
     const local = window.DD && DD.get().meds.length;
-    h += `<h2>Sign in or sign up</h2><p class="muted" style="margin:0">Enter your email and we'll send you a 6-digit code. No password needed.${local ? ' The meds already on this phone will be added to your account.' : ''}</p>
+    h += `<h2>Sign in or sign up</h2><p class="muted" style="margin:0">Enter your email and we'll send you a 6-digit code. No password needed.${local ? ' The meds already on this device will be added to your account.' : ''}</p>
     <label for="em">Email</label><input id="em" type="email" autocomplete="email" inputmode="email" value="${esc(form.email)}">${note}
     <div class="acts"><button class="btn" data-a="email">Continue</button>${faceOK ? '<button class="btn ghost" data-a="faceid">Sign in with Face ID</button>' : ''}</div>
     <button class="linkbtn" data-a="userk">Use a recovery key</button>`;
@@ -381,6 +407,7 @@ const actions = {
   recover: useRecovery,
   mkrk: makeRecovery,
   faceid: faceIdSignIn,
+  unlock: unlockFaceId,
   addface: addFaceId,
   sync: async () => { dirty = true; await sync(); if (!msg) DD.toast('Synced.'); },
   signout: signOut,
@@ -400,11 +427,16 @@ document.addEventListener('click', async e => {
   try { const r = await actions[b.dataset.a](); if (r === 'keep') { busy = false; b.disabled = false; return; } }
   catch (err) {
     msg = err.name === 'NotAllowedError' || err.name === 'AbortError' ? 'Cancelled. Nothing was changed.'
-      : err.name === 'InvalidStateError' ? 'Face ID is already set up for this account on this phone.'
+      : err.name === 'InvalidStateError' ? 'Face ID is already set up for this account on this device.'
       : err.message || 'Something went wrong.';
     if (b.dataset.a === 'pair') { pairing = null; view = acct.signedIn ? 'unlock' : 'approve-signin'; }
   }
   busy = false; render();
+});
+document.addEventListener('change', async e => {
+  if (e.target.id !== 'locksel') return;
+  acct.lock = +e.target.value; await saveAcct(); await DDStore.set('awayAt', Date.now()).catch(() => {});
+  DD.toast(acct.lock < 0 ? 'Auto-lock is off.' : 'Auto-lock: ' + LOCKS.find(l => l[0] === acct.lock)[1].toLowerCase() + '.');
 });
 document.addEventListener('keydown', e => {
   if (e.key !== 'Enter') return;
@@ -423,6 +455,7 @@ async function boot() {
     dek = (await DDStore.get('dek')) || null;
     pendingRk = (await DDStore.get('pendingRk')) || null;
   } catch (e) { /* storage unavailable: stay local-only */ }
+  await checkLock();
   render();
   await refreshInfo();
   if (acct.signedIn && info.signedIn === false) { await clearLocal(); msg = 'You were signed out. Sign in again to keep syncing.'; }
@@ -430,7 +463,8 @@ async function boot() {
   sync(); checkRequests();
 }
 if (window.DD_READY) boot(); else document.addEventListener('dd-ready', boot, { once: true });
-document.addEventListener('visibilitychange', () => { if (!document.hidden) { sync(); checkRequests(); } });
+document.addEventListener('visibilitychange', () => { if (document.hidden) noteAway(); else { checkLock(); sync(); checkRequests(); } });
+window.addEventListener('pagehide', noteAway);
 window.addEventListener('online', () => sync());
 setInterval(checkRequests, 8000);
 }
