@@ -10,3 +10,5 @@
   Cache-Control: no-cache
 /account.js
   Cache-Control: no-cache
+/garden.js
+  Cache-Control: no-cache

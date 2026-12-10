@@ -52,6 +52,20 @@
   </div></main>
 </section>
 
+<section class="view" id="v-garden" hidden>
+  <header class="hero band"><div class="wrap">
+    <h1 id="g-title">Your garden</h1>
+    <p class="sub" id="g-sub"></p>
+    <div id="g-bed" class="g-hero"></div>
+    <div id="g-stats"></div>
+  </div></header>
+  <main class="band"><div class="wrap">
+    <h2>Earlier this year</h2>
+    <div class="gpast" id="g-past"></div>
+    <div class="acts" id="g-years"></div>
+  </div></main>
+</section>
+
 <section class="view band page" id="v-meds" hidden><div class="wrap">
   <h1>Your meds</h1>
   <p class="muted">Give each dose a window. Meds set to vary get a different time inside that window every day.</p>
@@ -102,6 +116,7 @@
 
 <nav aria-label="Main">
   <a class="tab" href="#today" data-v="today"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M12 21c-5 0-8-3-8-7 0-5 5-6 6-12 2 3 3 5 2 8 2-1 3-3 3-4 3 3 5 5 5 8 0 4-3 7-8 7z"/></svg>Today</a>
+  <a class="tab" href="#garden" data-v="garden"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="12" cy="7" r="3"/><path d="M12 10v11M12 16c-3 0-5-2-5-4 3 0 5 2 5 4zM12 14c3 0 5-2 5-4-3 0-5 2-5 4zM5 21h14"/></svg>Garden</a>
   <a class="tab" href="#meds" data-v="meds"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="8" width="18" height="8" rx="4" transform="rotate(-35 12 12)"/><path d="M9.5 8.5l5 7"/></svg>Meds</a>
   <a class="tab" href="#settings" data-v="settings"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M4 7h10M18 7h2M4 17h4M12 17h8"/><circle cx="16" cy="7" r="2"/><circle cx="10" cy="17" r="2"/></svg>Settings</a>
 </nav>
@@ -110,6 +125,8 @@
 
 <script src="store.js"></script>
 <script src="app.js"></script>
+<script src="garden.js"></script>
 <script src="account.js"></script>
+<div id="rep" class="rep" hidden></div>
 </body>
 </html>

@@ -5,7 +5,7 @@ const KEY = 'dailydose.v1';
 const MILES = [3, 7, 14, 30, 60, 100, 365];
 const STAGES = [[0,'Seed'],[1,'Sprout'],[3,'Seedling'],[7,'Young plant'],[14,'Leafy'],[30,'Budding'],[60,'Blooming'],[100,'Full bloom']];
 const MSGS = ['Quick one: {n}. Ten seconds, then back to it.','Your plant is thirsty. {n}?','Before you forget: {n}.','Day {d} of your streak is waiting on {n}.','{n} time. Tap Taken when it\'s done.','Small win available: {n}.'];
-const FRESH = () => ({ v: 1, meds: [], medsAt: 0, log: {}, streak: 0, best: 0, freezes: 0, hist: [], lastEval: null, follow: 30, celebrated: '' });
+const FRESH = () => ({ v: 1, meds: [], medsAt: 0, log: {}, days: {}, repSeen: '', yearSeen: '', streak: 0, best: 0, freezes: 0, hist: [], lastEval: null, follow: 30, celebrated: '' });
 
 const $ = s => document.querySelector(s);
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -28,6 +28,8 @@ async function load() {
     if (data && useIDB) { try { await DDStore.set('state', data); localStorage.removeItem(KEY); } catch (e) { useIDB = false; } }
   }
   S = Object.assign(FRESH(), data && Array.isArray(data.meds) ? data : {});
+  // Older versions only kept recent history: seed the long-term day record from it once.
+  for (const x of S.hist) if (x.d && !S.days[x.d]) S.days[x.d] = { r: x.r };
 }
 function persist() {
   const snap = JSON.parse(JSON.stringify(S));
@@ -52,10 +54,16 @@ function rollover() {
   if (!S.lastEval) { S.lastEval = addDays(t, -1); return; }
   let k = addDays(S.lastEval, 1), guard = 0;
   while (k < t && guard++ < 400) {
-    if (dosesFor(k).length) {
-      if (isDone(k)) { S.streak++; S.hist.push({ d: k, r: 'd' }); if (S.streak % 7 === 0 && S.freezes < 2) S.freezes++; }
-      else if (S.freezes > 0 && S.streak > 0) { S.freezes--; S.hist.push({ d: k, r: 'f' }); }
-      else { S.hist.push({ d: k, r: 'm' }); S.streak = 0; }
+    const ds = dosesFor(k);
+    if (ds.length) {
+      let r;
+      if (isDone(k)) { r = 'd'; S.streak++; if (S.streak % 7 === 0 && S.freezes < 2) S.freezes++; }
+      else if (S.freezes > 0 && S.streak > 0) { r = 'f'; S.freezes--; }
+      else { r = 'm'; S.streak = 0; }
+      S.hist.push({ d: k, r });
+      // Kept for good (a few bytes a day) so the garden and the year in review can look back.
+      const lg = S.log[k] || {};
+      S.days[k] = { r, n: ds.length, o: ds.filter(x => lg[x.key] != null && lg[x.key] <= x.e + 60).length };
       S.best = Math.max(S.best, S.streak);
     }
     S.lastEval = k; k = addDays(k, 1);
@@ -255,20 +263,21 @@ $('#meds').addEventListener('click', e => { const b = e.target.closest('[data-e]
 $('#add').onclick = () => openForm(null);
 
 function route() {
-  const v = ['today', 'meds', 'settings'].includes(location.hash.slice(1)) ? location.hash.slice(1) : 'today';
+  const v = ['today', 'garden', 'meds', 'settings'].includes(location.hash.slice(1)) ? location.hash.slice(1) : 'today';
   for (const s of document.querySelectorAll('.view')) s.hidden = s.id !== 'v-' + v;
   for (const a of document.querySelectorAll('.tab')) { if (a.dataset.v === v) a.setAttribute('aria-current', 'page'); else a.removeAttribute('aria-current'); }
   render(v);
   if (v === 'today') growPlant(S.streak + (isDone(today()) ? 1 : 0));
+  if (v === 'garden' && window.DDGarden) DDGarden.grow();
   window.scrollTo(0, 0);
 }
-const curView = () => ['today', 'meds', 'settings'].find(v => !$('#v-' + v).hidden) || 'today';
-function render(v = curView()) { if (v === 'today') renderToday(); else if (v === 'meds') renderMeds(); else renderSettings(); }
+const curView = () => ['today', 'garden', 'meds', 'settings'].find(v => !$('#v-' + v).hidden) || 'today';
+function render(v = curView()) { if (v === 'today') renderToday(); else if (v === 'garden') { if (window.DDGarden) DDGarden.render(); } else if (v === 'meds') renderMeds(); else renderSettings(); }
 window.addEventListener('hashchange', route);
 
 // Re-check when the app comes back to the front (it may be a new day).
 let lastDay = today();
-function refresh() { if (!S) return; if (today() !== lastDay) { lastDay = today(); rollover(); save(); } if (!$('#v-today').hidden) renderToday(); }
+function refresh() { if (!S) return; if (today() !== lastDay) { lastDay = today(); rollover(); save(); if (window.DDGarden) DDGarden.checkReports(); } if (!$('#v-today').hidden) renderToday(); }
 document.addEventListener('visibilitychange', () => { if (!document.hidden) refresh(); });
 setInterval(refresh, 60000);
 
@@ -277,6 +286,10 @@ window.DD = {
   get: () => JSON.parse(JSON.stringify(S)),
   replace(next) { S = Object.assign(FRESH(), next); rollover(); persist(); render(); },
   toast: m => toast(m),
+  today: () => today(),
+  doneToday: () => isDone(today()),
+  show: v => { location.hash = '#' + v; },
+  update(fn) { fn(S); save(); },
 };
 
 (async () => {

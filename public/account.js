@@ -125,6 +125,8 @@ function merge(local, remote) {
   out.log = {};
   for (const src of [remote.log || {}, local.log || {}]) for (const [d, m] of Object.entries(src)) out.log[d] = Object.assign({}, out.log[d], m);
   out.celebrated = [local.celebrated || '', remote.celebrated || ''].sort().pop();
+  out.days = Object.assign({}, remote.days || {}, local.days || {}, base.days || {});
+  for (const k of ['repSeen', 'yearSeen']) out[k] = [local[k] || '', remote[k] || ''].sort().pop();
   return out;
 }
 async function pull() {
@@ -311,7 +313,7 @@ function render() {
   const gated = !acct.signedIn || !dek || onboarding;
   document.body.classList.toggle('gated', gated);
   document.body.classList.remove('booting');
-  if (wasGated && !gated) { if (location.hash !== '#today') location.hash = '#today'; window.scrollTo(0, 0); }
+  if (wasGated && !gated) { if (location.hash !== '#today') location.hash = '#today'; window.scrollTo(0, 0); if (window.DDGarden) setTimeout(DDGarden.checkReports, 800); }
   wasGated = gated;
   const el = gated ? $('#gatebody') : $('#acct'), other = gated ? $('#acct') : $('#gatebody');
   if (other) other.innerHTML = '';
