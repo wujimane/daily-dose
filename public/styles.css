@@ -139,7 +139,7 @@ body.noscroll{overflow:hidden}
 .scan label{color:#fff}
 .scan input{background:#fff;color:#13221a;border-color:#fff}.scan input::placeholder{color:#5b6b61;opacity:1}
 .sc-search{display:flex;gap:8px;align-items:center}.sc-search input{margin:0}.sc-search .btn{background:transparent;color:#fff;border-color:#fff}
-.sc-status{background:#ffffff1f;border-radius:12px;padding:12px 14px;margin:16px 0 0;font-weight:600}
+.sc-status{background:#00000022;border-radius:12px;padding:12px 14px;margin:16px 0 0;font-weight:600}
 .spin{display:inline-block;width:14px;height:14px;border:2px solid #fff;border-right-color:transparent;border-radius:50%;margin-right:10px;vertical-align:-2px;animation:sp 1s linear infinite}
 @keyframes sp{to{transform:rotate(1turn)}}
 .scan h3{margin-top:18px}

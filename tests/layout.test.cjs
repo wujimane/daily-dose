@@ -56,7 +56,8 @@ const audit = () => {
     await p.click('[data-e]'); await check('edit form');
     console.log(width, 'edit focuses name?', await p.evaluate(() => document.activeElement && document.activeElement.id));
     await p.focus('#fn'); await p.waitForTimeout(100); console.log(width, 'nav hidden while typing:', await p.evaluate(() => getComputedStyle(document.querySelector('nav')).display === 'none'));
-    await p.evaluate(() => document.activeElement.blur()); await p.waitForTimeout(400); console.log(width, 'nav back after:', await p.evaluate(() => getComputedStyle(document.querySelector('nav')).display !== 'none'));
+    await p.evaluate(() => document.activeElement.blur());
+    console.log(width, 'nav stays for dropdown:', await p.evaluate(async () => { location.hash = '#settings'; await new Promise(r => setTimeout(r, 300)); document.querySelector('#follow').focus(); await new Promise(r => setTimeout(r, 100)); const shown = getComputedStyle(document.querySelector('nav')).display !== 'none'; document.activeElement.blur(); location.hash = '#meds'; await new Promise(r => setTimeout(r, 300)); return shown; })); await p.waitForTimeout(400); console.log(width, 'nav back after:', await p.evaluate(() => getComputedStyle(document.querySelector('nav')).display !== 'none'));
     await p.click('#fcancel');
     await p.click('.med[data-id] b'); console.log(width, 'row tap opens about:', await p.evaluate(() => /About this med/.test(document.querySelector('#rep').innerText))); await check('about (tap row)');
     await p.click('[data-sc=find]'); await p.waitForSelector('#sc-res .sc-r, #sc-res .sc-status:not(:has(.spin))', { timeout: 30000 }); await check('find label sheet');

@@ -276,7 +276,8 @@ $('#meds').addEventListener('click', e => {
 });
 // Hide the tab bar while typing, so it doesn't ride up on the keyboard.
 let typingT = 0;
-const isTyping = el => el && (el.tagName === 'TEXTAREA' || el.tagName === 'SELECT' || (el.tagName === 'INPUT' && !/^(checkbox|radio|button|submit|file|range|color)$/.test(el.type)));
+// Only fields that bring up the keyboard: dropdowns and time pickers open a picker, and the tab bar stays.
+const isTyping = el => el && (el.tagName === 'TEXTAREA' || (el.tagName === 'INPUT' && !/^(checkbox|radio|button|submit|file|range|color|time|date)$/.test(el.type)));
 document.addEventListener('focusin', e => { if (isTyping(e.target)) { clearTimeout(typingT); document.body.classList.add('typing'); } });
 document.addEventListener('focusout', () => { clearTimeout(typingT); typingT = setTimeout(() => { if (!isTyping(document.activeElement)) document.body.classList.remove('typing'); }, 250); });
 $('#scanbtn').onclick = () => window.DDScan && DDScan.open();
