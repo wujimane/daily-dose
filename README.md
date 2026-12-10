@@ -4,14 +4,14 @@ A medication tracker you install to your phone's Home Screen. Daily streaks, str
 
 Plain HTML, CSS and JavaScript. No build step. Data is stored on the device (localStorage); use Settings → Save backup to keep a copy.
 
-## Deploy (Cloudflare Pages)
+## Deploy (Cloudflare Workers)
 
-Connect this repo in Cloudflare Pages. Framework preset: None. Build command: leave empty. Build output directory: `/`.
+The app lives in `public/`. `wrangler.jsonc` serves it as static assets. Connected in Cloudflare with build command empty and deploy command `npx wrangler deploy`; every push to `main` redeploys.
 
 ## Run locally
 
 ```bash
-python3 -m http.server 8080
+python3 -m http.server 8080 -d public
 ```
 
 ## Later
