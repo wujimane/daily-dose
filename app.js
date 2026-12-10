@@ -1,0 +1,242 @@
+'use strict';
+{
+const VERSION = '1.0.0';
+const KEY = 'dailydose.v1';
+const MILES = [3, 7, 14, 30, 60, 100, 365];
+const STAGES = [[0,'Seed'],[1,'Sprout'],[3,'Seedling'],[7,'Young plant'],[14,'Leafy'],[30,'Budding'],[60,'Blooming'],[100,'Full bloom']];
+const MSGS = ['Quick one: {n}. Ten seconds, then back to it.','Your plant is thirsty. {n}?','Before you forget: {n}.','Day {d} of your streak is waiting on {n}.','{n} time. Tap Taken when it\'s done.','Small win available: {n}.'];
+const FRESH = () => ({ v: 1, meds: [], log: {}, streak: 0, best: 0, freezes: 0, hist: [], lastEval: null, follow: 30, celebrated: '' });
+
+const $ = s => document.querySelector(s);
+const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const toM = t => { const [h, m] = String(t).split(':').map(Number); return (h || 0) * 60 + (m || 0); };
+const fmt = m => { let h = Math.floor(m / 60), mm = m % 60; const ap = h < 12 ? 'am' : 'pm'; h = h % 12 || 12; return h + ':' + String(mm).padStart(2, '0') + ' ' + ap; };
+const dkey = d => d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0');
+const parseKey = k => { const [y, m, d] = k.split('-').map(Number); return new Date(y, m - 1, d); };
+const addDays = (k, n) => { const d = parseKey(k); d.setDate(d.getDate() + n); return dkey(d); };
+const today = () => dkey(new Date());
+const nowM = () => { const d = new Date(); return d.getHours() * 60 + d.getMinutes(); };
+const hash = s => { let h = 2166136261; for (const c of s) h = Math.imul(h ^ c.charCodeAt(0), 16777619); return ((h >>> 0) % 10000) / 10000; };
+
+let S;
+function load() {
+  try { S = JSON.parse(localStorage.getItem(KEY)); } catch (e) { S = null; }
+  if (!S || !Array.isArray(S.meds)) S = FRESH();
+  S = Object.assign(FRESH(), S);
+}
+function save() { try { localStorage.setItem(KEY, JSON.stringify(S)); } catch (e) { toast('Could not save on this device.'); } }
+
+// ---- schedule ----
+function dosesFor(k) {
+  return S.meds.filter(m => !m.added || m.added <= k).flatMap(m => m.w.map((w, i) => {
+    const s = toM(w.s), e = Math.max(toM(w.e), s);
+    const t = m.vary ? s + Math.round(hash(k + m.id + i) * Math.max(0, e - s) / 5) * 5 : s;
+    return { key: m.id + '-' + i, m, s, e, t: Math.min(t, e) };
+  })).sort((a, b) => a.t - b.t);
+}
+const isDone = k => { const ds = dosesFor(k), lg = S.log[k] || {}; return ds.length > 0 && ds.every(x => lg[x.key] != null); };
+
+// ---- streak: settle every finished day since the last visit ----
+function rollover() {
+  const t = today();
+  if (!S.lastEval) { S.lastEval = addDays(t, -1); return; }
+  let k = addDays(S.lastEval, 1), guard = 0;
+  while (k < t && guard++ < 400) {
+    if (dosesFor(k).length) {
+      if (isDone(k)) { S.streak++; S.hist.push({ d: k, r: 'd' }); if (S.streak % 7 === 0 && S.freezes < 2) S.freezes++; }
+      else if (S.freezes > 0 && S.streak > 0) { S.freezes--; S.hist.push({ d: k, r: 'f' }); }
+      else { S.hist.push({ d: k, r: 'm' }); S.streak = 0; }
+      S.best = Math.max(S.best, S.streak);
+    }
+    S.lastEval = k; k = addDays(k, 1);
+  }
+  S.hist = S.hist.slice(-120);
+  const cut = addDays(t, -90);
+  for (const d of Object.keys(S.log)) if (d < cut) delete S.log[d];
+}
+
+// ---- plant picture ----
+function plant(n) {
+  let st = 0; STAGES.forEach(([t], i) => { if (n >= t) st = i; });
+  const h = 24 + st * 21, top = 196 - h, lv = Math.min(st * 2, 12);
+  let leaves = '';
+  for (let i = 0; i < lv; i++) {
+    const y = 196 - (i + 1) * h / (lv + 1), sd = i % 2 ? 1 : -1, sz = 13 + Math.min(i, 5) * 1.6;
+    leaves += `<g transform="translate(120 ${y.toFixed(1)}) rotate(${sd * -35})"><ellipse cx="${sd * sz}" cy="0" rx="${sz}" ry="${(sz * .45).toFixed(1)}" fill="var(--leaf)"/><path d="M0 0H${sd * sz * 1.7}" stroke="var(--leafD)" stroke-width="1.5"/></g>`;
+  }
+  let flowers = '';
+  const fl = st >= 7 ? 3 : st >= 6 ? 2 : st >= 5 ? 1 : 0;
+  for (let f = 0; f < fl; f++) {
+    const x = f === 0 ? 120 : f === 1 ? 96 : 146, y = f === 0 ? top : top + 30, bud = st === 5;
+    flowers += `<g transform="translate(${x} ${y})">${f ? `<path d="M${120 - x} ${top - y + 8}Q${(120 - x) / 2} 6 0 0" stroke="var(--leafD)" stroke-width="3" fill="none"/>` : ''}${bud ? '<ellipse rx="7" ry="10" fill="#ff8fab"/>' : [0, 72, 144, 216, 288].map(a => `<ellipse rx="7" ry="12" cy="-10" fill="#ff8fab" transform="rotate(${a})"/>`).join('') + '<circle r="6" fill="#ffd34d"/>'}</g>`;
+  }
+  const seed = st === 0 ? '<ellipse cx="120" cy="190" rx="9" ry="6" fill="#8a5a33"/>' : '';
+  $('#plant').innerHTML = `<ellipse cx="120" cy="252" rx="70" ry="7" fill="#00000030"/>
+  ${st ? `<path d="M120 200Q${116 + st} ${top + h / 2} 120 ${top}" stroke="var(--leafD)" stroke-width="5" fill="none" stroke-linecap="round"/>` : ''}${leaves}${flowers}
+  <path d="M68 196h104l-12 56H80z" fill="var(--pink)"/><path d="M128 196h44l-12 56h-38z" fill="var(--pinkD)"/>
+  <rect x="62" y="188" width="116" height="16" rx="5" fill="var(--pink)"/><rect x="62" y="188" width="116" height="5" rx="2.5" fill="#fff" opacity=".55"/>
+  <ellipse cx="120" cy="191" rx="52" ry="4" fill="#6b4426"/>${seed}`;
+  $('#stage').textContent = STAGES[st][1];
+}
+
+// ---- Today ----
+function renderToday() {
+  const t = today(), ds = dosesFor(t), lg = S.log[t] || {}, left = ds.filter(x => lg[x.key] == null).length;
+  const doneToday = isDone(t), cur = S.streak + (doneToday ? 1 : 0), best = Math.max(S.best, cur), hr = new Date().getHours(), nm = nowM();
+  $('#hello').textContent = (hr < 12 ? 'Good morning. ' : hr < 18 ? 'Good afternoon. ' : 'Good evening. ') +
+    (!ds.length ? 'Let\'s add your meds.' : left ? left + (left === 1 ? ' dose' : ' doses') + ' to go.' : 'All done for today.');
+  $('#date').textContent = new Date().toLocaleDateString(undefined, { weekday: 'long', month: 'long', day: 'numeric' });
+  $('#count').textContent = cur;
+  $('#flame').classList.toggle('out', cur === 0);
+  $('#best').textContent = 'day streak · best ' + best + (!doneToday && S.streak > 0 && ds.length ? ' · finish today to make it ' + (S.streak + 1) : '');
+  $('#chips').innerHTML = `<span class="chip">${'❄'.repeat(S.freezes) || 'No'} streak freeze${S.freezes === 1 ? '' : 's'} (${S.freezes} of 2)</span>` + (ds.length ? `<span class="chip">${ds.length - left} of ${ds.length} taken today</span>` : '');
+  const h = S.hist.slice(-13).map(x => x.r); while (h.length < 13) h.unshift('');
+  h.push((doneToday ? 'd' : '') + ' t');
+  $('#days').innerHTML = h.map(x => `<i class="${x}" title="${x.startsWith('d') ? 'All taken' : x === 'f' ? 'Freeze used' : x === 'm' ? 'Missed' : ''}"></i>`).join('');
+  const nx = ds.find(x => lg[x.key] == null && x.e >= nm) || ds.find(x => lg[x.key] == null);
+  if (nx) {
+    const msg = MSGS[Math.floor(hash(t + nx.key + 'm') * MSGS.length)].replace('{n}', (nx.m.name + ' ' + nx.m.dose).trim()).replace('{d}', S.streak + 1);
+    $('#phone').innerHTML = `<div class="ic"><svg width="20" height="20" viewBox="0 0 20 20"><rect x="2" y="7" width="16" height="7" rx="3.5" fill="#fff"/><rect x="10" y="7" width="8" height="7" rx="3.5" fill="#ffd34d"/></svg></div><div><span>${fmt(nx.t)}</span><p><b>${esc(nx.m.name)}</b></p><p>${esc(msg)}</p></div>`;
+  } else $('#phone').innerHTML = ds.length
+    ? `<div class="ic">✓</div><div><span>Today</span><p><b>Nothing left today</b></p><p>Your plant is happy. See you tomorrow.</p></div>`
+    : `<div class="ic">+</div><div><span>Get started</span><p><b>No meds yet</b></p><p>Add one on the Meds tab to start your streak.</p></div>`;
+  const nextM = MILES.find(m => m > cur) || MILES[MILES.length - 1], prevM = [...MILES].reverse().find(m => m <= cur) || 0;
+  $('#badges').innerHTML = MILES.map(m => `<span class="bd ${best >= m ? 'on' : ''}" title="${m}-day badge">${m}</span>`).join('');
+  $('#prog').style.width = (cur >= 365 ? 100 : Math.min(100, (cur - prevM) / (nextM - prevM) * 100)) + '%';
+  $('#progT').textContent = cur >= 365 ? 'Every badge earned.' : (nextM - cur) + ' more day' + (nextM - cur === 1 ? '' : 's') + ' to your ' + nextM + '-day badge';
+  plant(cur);
+  $('#plan').innerHTML = ds.map(x => {
+    const tk = lg[x.key];
+    let st = '';
+    if (tk == null) st = nm > x.e ? '<span class="late">Window passed · still take it if you can</span>' : nm >= x.t ? '<span class="due">Due now</span>' : (x.m.vary ? 'Today\'s time, between ' + fmt(x.s) + ' and ' + fmt(x.e) : 'Every day at ' + fmt(x.t));
+    return `<li class="${tk != null ? 'done' : ''}"><span class="t">${fmt(x.t)}</span><div><div class="nm">${esc(x.m.name)} ${esc(x.m.dose)}</div><div class="why">${tk != null ? 'Taken' : st}${x.m.note ? ' · ' + esc(x.m.note) : ''}</div></div>${tk != null ? `<button class="tk" data-k="${esc(x.key)}" aria-label="Undo taken">✓ ${fmt(tk)}</button>` : `<button class="btn small" data-k="${esc(x.key)}">Taken</button>`}</li>`;
+  }).join('');
+  $('#emptyToday').innerHTML = ds.length ? '' : `<div class="empty"><h3>Nothing scheduled yet</h3><p class="muted">Add your first med and your plant starts growing.</p><a class="btn" href="#meds" style="display:inline-flex;align-items:center;text-decoration:none">Add a med</a></div>`;
+}
+
+function takeToggle(k) {
+  const t = today(), was = isDone(t);
+  S.log[t] = S.log[t] || {};
+  if (S.log[t][k] != null) delete S.log[t][k]; else S.log[t][k] = nowM();
+  save(); renderToday();
+  if (!was && isDone(t) && S.celebrated !== t) {
+    S.celebrated = t; save();
+    const n = S.streak + 1, badge = MILES.includes(n) && S.best < n;
+    const fig = $('#fig'); fig.classList.remove('grow'); void fig.offsetWidth; fig.classList.add('grow');
+    if (badge) celebrate(n, n + '-day badge!', 'You took every dose for ' + n + ' days in a row. Your plant grew too.');
+    else celebrate(n, 'Day ' + n + ' done', 'Every dose taken today.' + (n % 7 === 0 && S.freezes < 2 ? ' You earned a streak freeze.' : ''));
+  }
+}
+
+// ---- Meds ----
+function renderMeds() {
+  $('#meds').innerHTML = S.meds.map(m => `<div class="med"><div><b>${esc(m.name)} ${esc(m.dose)}</b><p class="muted">${m.w.map(w => fmt(toM(w.s)) + (m.vary ? '–' + fmt(toM(w.e)) : '')).join(', ')} · ${m.vary ? 'varies daily' : 'same time daily'}${m.note ? ' · ' + esc(m.note) : ''}</p></div><button class="btn ghost small" data-e="${esc(m.id)}">Edit</button></div>`).join('')
+    || '<div class="empty" style="margin-top:0"><h3>No meds yet</h3><p class="muted" style="margin:0">Tap Add a med to set up your first one.</p></div>';
+}
+let editing = null;
+function openForm(id) {
+  editing = id;
+  const m = S.meds.find(x => x.id === id) || { name: '', dose: '', note: '', vary: true, w: [{ s: '08:00', e: '10:00' }] };
+  const f = $('#form'); f.hidden = false;
+  const rows = (n, vary) => Array.from({ length: n }, (_, i) => {
+    const w = m.w[i] || { s: ['08:00', '13:00', '20:00'][i], e: ['10:00', '15:00', '22:00'][i] };
+    return `<div class="row"><div><label for="ws${i}">Dose ${i + 1} ${vary ? 'earliest' : 'time'}</label><input type="time" id="ws${i}" value="${esc(w.s)}"></div>${vary ? `<div><label for="we${i}">Latest</label><input type="time" id="we${i}" value="${esc(w.e)}"></div>` : ''}</div>`;
+  }).join('');
+  f.innerHTML = `<h3>${S.meds.some(x => x.id === id) ? 'Edit med' : 'New med'}</h3>
+  <label for="fn">Name</label><input id="fn" value="${esc(m.name)}" autocomplete="off" required>
+  <div class="row"><div><label for="fd">Dose</label><input id="fd" value="${esc(m.dose)}" placeholder="50 mg" autocomplete="off"></div><div><label for="fx">Note</label><input id="fx" value="${esc(m.note)}" placeholder="With food" autocomplete="off"></div></div>
+  <label for="fv">Reminder time</label><select id="fv"><option value="1">Vary it within a window (keeps it fresh)</option><option value="0">Same time every day</option></select>
+  <label for="fk">Doses per day</label><select id="fk"><option>1</option><option>2</option><option>3</option></select>
+  <div id="fw"></div>
+  <div class="acts"><button class="btn" type="submit">Save</button><button class="btn ghost" type="button" id="fcancel">Cancel</button>${S.meds.some(x => x.id === id) ? '<button class="btn danger" type="button" id="fdel">Delete</button>' : ''}</div>`;
+  $('#fv').value = m.vary ? '1' : '0'; $('#fk').value = String(m.w.length);
+  const redraw = () => { $('#fw').innerHTML = rows(+$('#fk').value, $('#fv').value === '1'); };
+  redraw();
+  $('#fk').onchange = redraw; $('#fv').onchange = redraw;
+  $('#fcancel').onclick = () => { f.hidden = true; };
+  if ($('#fdel')) $('#fdel').onclick = () => {
+    const b = $('#fdel');
+    if (b.dataset.sure) { S.meds = S.meds.filter(x => x.id !== id); f.hidden = true; save(); renderMeds(); toast('Med deleted.'); }
+    else { b.dataset.sure = '1'; b.textContent = 'Tap again to delete'; }
+  };
+  f.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+  $('#fn').focus();
+}
+$('#form').addEventListener('submit', e => {
+  e.preventDefault();
+  const n = +$('#fk').value, vary = $('#fv').value === '1', w = [];
+  for (let i = 0; i < n; i++) {
+    const s = $('#ws' + i).value || '08:00';
+    let en = vary ? ($('#we' + i).value || s) : s;
+    if (toM(en) < toM(s)) en = s;
+    w.push({ s, e: en });
+  }
+  const old = S.meds.find(x => x.id === editing);
+  const m = { id: editing || 'm' + Date.now().toString(36), name: $('#fn').value.trim() || 'Medication', dose: $('#fd').value.trim(), note: $('#fx').value.trim(), vary, w, added: old ? old.added : today() };
+  const i = S.meds.findIndex(x => x.id === m.id);
+  if (i >= 0) S.meds[i] = m; else S.meds.push(m);
+  $('#form').hidden = true; save(); renderMeds(); toast('Saved.');
+});
+
+// ---- Settings ----
+function renderSettings() {
+  $('#follow').value = String(S.follow);
+  $('#ver').textContent = 'v' + VERSION;
+  const standalone = window.matchMedia('(display-mode: standalone)').matches || navigator.standalone;
+  $('#install').hidden = !!standalone;
+}
+$('#follow').onchange = e => { S.follow = +e.target.value; save(); };
+$('#export').onclick = () => {
+  const blob = new Blob([JSON.stringify(S, null, 2)], { type: 'application/json' });
+  const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = 'daily-dose-backup-' + today() + '.json';
+  document.body.appendChild(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(a.href), 2000);
+};
+$('#import').onchange = async e => {
+  const file = e.target.files[0]; if (!file) return;
+  try {
+    const data = JSON.parse(await file.text());
+    if (!data || !Array.isArray(data.meds) || typeof data.log !== 'object') throw new Error('bad');
+    S = Object.assign(FRESH(), data); rollover(); save(); route(); toast('Backup restored.');
+  } catch (err) { toast('That file isn\'t a Daily Dose backup.'); }
+  e.target.value = '';
+};
+$('#wipe').onclick = e => {
+  const b = e.currentTarget;
+  if (b.dataset.sure) { S = FRESH(); rollover(); save(); delete b.dataset.sure; b.textContent = 'Erase everything'; route(); toast('Everything erased.'); }
+  else { b.dataset.sure = '1'; b.textContent = 'Tap again to erase all'; setTimeout(() => { delete b.dataset.sure; b.textContent = 'Erase everything'; }, 5000); }
+};
+
+// ---- shared ----
+function celebrate(n, t, p) { $('#celN').textContent = n; $('#celT').textContent = t; $('#celP').textContent = p; $('#cel').classList.add('on'); $('#celX').focus(); }
+const closeCel = () => $('#cel').classList.remove('on');
+$('#celX').onclick = closeCel;
+$('#cel').addEventListener('click', e => { if (e.target.id === 'cel') closeCel(); });
+document.addEventListener('keydown', e => { if (e.key === 'Escape') closeCel(); });
+let toastT;
+function toast(msg) {
+  let el = $('.toast'); if (!el) { el = document.createElement('div'); el.className = 'toast'; el.setAttribute('role', 'status'); document.body.appendChild(el); }
+  el.textContent = msg; el.hidden = false; clearTimeout(toastT); toastT = setTimeout(() => { el.hidden = true; }, 2200);
+}
+$('#plan').addEventListener('click', e => { const b = e.target.closest('[data-k]'); if (b) takeToggle(b.dataset.k); });
+$('#meds').addEventListener('click', e => { const b = e.target.closest('[data-e]'); if (b) openForm(b.dataset.e); });
+$('#add').onclick = () => openForm(null);
+
+function route() {
+  const v = ['today', 'meds', 'settings'].includes(location.hash.slice(1)) ? location.hash.slice(1) : 'today';
+  for (const s of document.querySelectorAll('.view')) s.hidden = s.id !== 'v-' + v;
+  for (const a of document.querySelectorAll('.tab')) { if (a.dataset.v === v) a.setAttribute('aria-current', 'page'); else a.removeAttribute('aria-current'); }
+  if (v === 'today') renderToday(); else if (v === 'meds') renderMeds(); else renderSettings();
+  window.scrollTo(0, 0);
+}
+window.addEventListener('hashchange', route);
+
+// Re-check when the app comes back to the front (it may be a new day).
+let lastDay = today();
+function refresh() { if (today() !== lastDay) { lastDay = today(); rollover(); save(); } if (!$('#v-today').hidden) renderToday(); }
+document.addEventListener('visibilitychange', () => { if (!document.hidden) refresh(); });
+setInterval(refresh, 60000);
+
+load(); rollover(); save(); route();
+if (navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(() => {});
+if ('serviceWorker' in navigator && location.protocol !== 'file:') navigator.serviceWorker.register('sw.js').catch(() => {});
+}
