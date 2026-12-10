@@ -100,6 +100,12 @@ const fs = require('fs');
   await p.screenshot({ path: SP + 'c3-qrlink.png' });
   await p.click('[data-sc=close]'); await p.click('#scanbtn');
 
+  // multi-word search must match every word, not list everything with one of them
+  await p.fill('#sc-q', 'vitamin d3'); await p.click('[data-sc=search]'); await done();
+  r = await rows(); const msg = await p.textContent('#sc-res');
+  ok(!r.some(x => /sanitizer|cough|vitamin c\b/i.test(x)), 'vitamin d3: no unrelated results (' + (r.length ? r.slice(0, 2).join(' | ') : msg.trim().slice(0, 60)) + ')');
+  await p.fill('#sc-q', 'fluoxetine hcl'); await p.click('[data-sc=search]'); await done();
+  r = await rows(); ok(r.length && /fluoxetine/i.test(r[0]), 'two-word drug search still works: ' + r[0]);
   // name search grouping
   await p.fill('#sc-q', 'fluoxetine'); await p.click('[data-sc=search]'); await done();
   r = await rows(); console.log('search fluoxetine', r);

@@ -124,7 +124,7 @@ html:has(body.gated),html:has(body.booting){background:var(--band)}
 .gm{all:unset;cursor:pointer;background:var(--pale);border-radius:18px;padding:12px;display:block}
 .gm:focus-visible{outline:3px solid var(--fire)}
 .gm-h{display:flex;justify-content:space-between;gap:8px;margin-bottom:8px;font-size:15px}
-.rep{position:fixed;inset:0;z-index:20;background:var(--band);color:#fff;overflow-y:auto;padding:calc(24px + env(safe-area-inset-top,0px)) 16px calc(24px + env(safe-area-inset-bottom,0px))}
+.rep{position:fixed;inset:0;z-index:20;background:var(--band);color:#fff;overflow-y:auto;padding:0 16px calc(24px + env(safe-area-inset-bottom,0px))}
 .rep .sheet{max-width:760px;margin:0 auto}
 .rep h2{font-size:clamp(32px,6vw,46px)}.rep .muted{color:#fff;margin:8px 0 0}
 .rep-k{margin:0 0 6px;font-weight:700;opacity:.85}
@@ -178,3 +178,19 @@ body{overflow-wrap:break-word}
 .pro{margin-top:18px}.pro>summary{cursor:pointer;font-weight:700;min-height:48px;display:flex;align-items:center;border-top:1px solid #ffffff55}
 .secs summary{line-height:1.35;padding:10px 0}
 .links{display:flex;flex-wrap:wrap;gap:6px 20px;margin-top:4px}
+/* top bar on full-screen sheets: navigation lives at the top, only the tabs at the bottom */
+.topbar{position:sticky;top:0;z-index:3;display:flex;justify-content:space-between;align-items:center;gap:8px;margin:0 -16px 8px;padding:calc(6px + env(safe-area-inset-top,0px)) 8px 6px;background:var(--band)}
+.barbtn{display:inline-flex;align-items:center;gap:6px;min-height:44px;padding:0 12px;border:0;border-radius:12px;background:transparent;color:#fff;font-weight:700;cursor:pointer}
+.barbtn:active{background:#ffffff22}
+.barbtn:focus-visible,.backlink:focus-visible,.celx:focus-visible{outline:3px solid var(--fire);outline-offset:2px}
+.formsheet{position:fixed;inset:0;z-index:20;background:var(--bg);color:var(--ink);overflow-y:auto;padding:0 16px calc(32px + env(safe-area-inset-bottom,0px))}
+.formsheet .topbar{background:var(--bg);border-bottom:1px solid var(--line)}
+.formsheet .topbar b{font:700 18px Fredoka,sans-serif}
+.formsheet .barbtn{color:var(--leafD)}
+@media(prefers-color-scheme:dark){.formsheet .barbtn{color:var(--leaf)}}
+.formsheet .barbtn.save{background:var(--leaf);color:var(--onLeaf);padding:0 18px}
+.fbody{max-width:640px;margin:0 auto;padding-top:8px}
+.backlink{display:inline-flex;align-items:center;gap:6px;min-height:44px;margin:-10px 0 4px -6px;padding:0 8px;border:0;background:transparent;color:var(--leafD);font-weight:700;cursor:pointer}
+#cel .box{position:relative}
+.celx{position:absolute;top:8px;right:8px;width:44px;height:44px;border:0;border-radius:50%;background:transparent;color:var(--mute);display:grid;place-items:center;cursor:pointer}
+@media(prefers-color-scheme:dark){.backlink{color:var(--leaf)}}

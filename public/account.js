@@ -353,24 +353,23 @@ function render() {
     <p class="rk">${esc(pendingRk)}</p>
     <div class="acts"><button class="btn ghost" data-a="copyrk">Copy</button><button class="btn" data-a="rkdone">I've saved it</button></div>`;
   } else if (view === 'waiting' && pairing) {
-    h += `<p style="margin:0">Open Daily Dose on your other device and approve the request. Check it shows this number:</p><p class="mcode">${esc(pairing.code)}</p><p class="muted" style="margin:0">Waiting for approval…</p>
-    <div class="acts"><button class="btn ghost" data-a="cancelpair">Cancel</button></div>`;
+    h += `<button class="backlink" data-a="cancelpair"><svg width="10" height="16" viewBox="0 0 10 16" aria-hidden="true"><path d="M8 2L2 8l6 6" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/></svg><span>Back</span></button><p style="margin:0">Open Daily Dose on your other device and approve the request. Check it shows this number:</p><p class="mcode">${esc(pairing.code)}</p><p class="muted" style="margin:0">Waiting for approval…</p>`;
   } else if (!acct.signedIn && view === 'code') {
-    h += `<p style="margin:0">Enter the 6-digit code sent to <b>${esc(form.email)}</b>.</p>`
+    h += `<button class="backlink" data-a="back"><svg width="10" height="16" viewBox="0 0 10 16" aria-hidden="true"><path d="M8 2L2 8l6 6" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/></svg><span>Back</span></button><p style="margin:0">Enter the 6-digit code sent to <b>${esc(form.email)}</b>.</p>`
       + (form.screenCode ? `<p class="acct-msg">Email isn't connected yet, so here's your code: <b class="mono">${esc(form.screenCode)}</b></p>` : '')
       + `<label for="code">Code</label><input id="code" inputmode="numeric" autocomplete="one-time-code" maxlength="6">${note}
-    <div class="acts"><button class="btn" data-a="verify">Continue</button><button class="btn ghost" data-a="resend">Send a new code</button><button class="btn ghost" data-a="back">Back</button></div>`;
+    <div class="acts"><button class="btn" data-a="verify">Continue</button><button class="btn ghost" data-a="resend">Send a new code</button></div>`;
   } else if (!acct.signedIn && view === 'consent') {
-    h += `<p style="margin:0">Welcome! Before we create your account:</p>
+    h += `<button class="backlink" data-a="back"><svg width="10" height="16" viewBox="0 0 10 16" aria-hidden="true"><path d="M8 2L2 8l6 6" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/></svg><span>Back</span></button><p style="margin:0">Welcome! Before we create your account:</p>
     <ul class="pts"><li>Your meds and dose history are encrypted on your device before they sync. We can't read them.</li><li>We store your email address to sign you in. Nothing else about you.</li><li>Reminders will only ever carry a random ID, never a med name.</li><li>We never sell or share your data. No ads, no trackers.</li><li>You can delete your account any time here in Settings.</li></ul>
     <label class="chk"><input type="checkbox" id="consent"> I agree to Daily Dose storing my encrypted health data this way.</label>${note}
-    <div class="acts"><button class="btn" data-a="consent">Create my account</button><button class="btn ghost" data-a="back">Cancel</button></div>`;
+    <div class="acts"><button class="btn" data-a="consent">Create my account</button></div>`;
   } else if (!acct.signedIn && view === 'approve-signin') {
-    h += `<p style="margin:0">${info.emailOn ? 'Signing in' : 'Email sign-in codes aren\'t switched on yet. To sign in'} to <b>${esc(form.email)}</b> on this device, approve it from a device that's already signed in, or use your recovery key.</p>${note}
-    <div class="acts"><button class="btn" data-a="pair">Approve from my other device</button><button class="btn ghost" data-a="userk">Use recovery key</button><button class="btn ghost" data-a="back">Back</button></div>`;
+    h += `<button class="backlink" data-a="back"><svg width="10" height="16" viewBox="0 0 10 16" aria-hidden="true"><path d="M8 2L2 8l6 6" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/></svg><span>Back</span></button><p style="margin:0">${info.emailOn ? 'Signing in' : 'Email sign-in codes aren\'t switched on yet. To sign in'} to <b>${esc(form.email)}</b> on this device, approve it from a device that's already signed in, or use your recovery key.</p>${note}
+    <div class="acts"><button class="btn" data-a="pair">Approve from my other device</button><button class="btn ghost" data-a="userk">Use recovery key</button></div>`;
   } else if (view === 'recover') {
-    h += `<p style="margin:0">Enter the recovery key you saved when you set up your account.</p>${rkInput}${note}
-    <div class="acts"><button class="btn" data-a="recover">Unlock</button><button class="btn ghost" data-a="back">Back</button></div>`;
+    h += `<button class="backlink" data-a="back"><svg width="10" height="16" viewBox="0 0 10 16" aria-hidden="true"><path d="M8 2L2 8l6 6" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/></svg><span>Back</span></button><p style="margin:0">Enter the recovery key you saved when you set up your account.</p>${rkInput}${note}
+    <div class="acts"><button class="btn" data-a="recover">Unlock</button></div>`;
   } else if (acct.signedIn && (!dek || view === 'unlock')) {
     h += `<p style="margin:0">Signed in as <b>${esc(acct.email || info.email || '')}</b>. To unlock your meds and history on this device, choose one:</p>${note}
     <div class="acts"><button class="btn" data-a="pair">Approve from my other device</button>${faceOK && info.passkeys ? '<button class="btn ghost" data-a="faceid">Use Face ID</button>' : ''}<button class="btn ghost" data-a="userk">Use recovery key</button></div>

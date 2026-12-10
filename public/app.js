@@ -167,6 +167,9 @@ function takeToggle(k) {
   }
 }
 
+// ---- top bar for full-screen sheets: Back on the left (when there's a step to go back to), Close on the right ----
+window.sheetBar = (close, back) => `<div class="topbar">${back ? `<button class="barbtn" type="button" ${back}><svg width="10" height="16" viewBox="0 0 10 16" aria-hidden="true"><path d="M8 2L2 8l6 6" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/></svg><span>Back</span></button>` : '<span></span>'}${close ? `<button class="barbtn" type="button" ${close} aria-label="Close"><svg width="14" height="14" viewBox="0 0 14 14" aria-hidden="true"><path d="M2 2l10 10M12 2L2 12" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"/></svg><span>Close</span></button>` : ''}</div>`;
+
 // ---- Meds ----
 function renderMeds() {
   $('#meds').innerHTML = S.meds.map(m => `<div class="med" data-id="${esc(m.id)}"><div><b>${esc(m.name)} ${esc(m.dose)}</b><p class="muted">${m.w.map(w => fmt(toM(w.s)) + (m.vary ? '–' + fmt(toM(w.e)) : '')).join(', ')} · ${m.vary ? 'varies daily' : 'same time daily'}${m.note ? ' · ' + esc(m.note) : ''}</p></div><span class="medb"><button class="btn ghost small" data-info="${esc(m.id)}" aria-label="About ${esc(m.name)}">${m.label && m.label.sections.some(s => s[0] === 'Boxed warning') ? '⚠︎ ' : ''}About</button><button class="btn ghost small" data-e="${esc(m.id)}">Edit</button></span></div>`).join('')
@@ -177,32 +180,35 @@ function openForm(id, prefill) {
   editing = id;
   const m = S.meds.find(x => x.id === id) || Object.assign({ name: '', dose: '', note: '', vary: true, w: [{ s: '08:00', e: '10:00' }] }, prefill || {});
   formLabel = prefill && prefill.label ? prefill.label : null;
-  const f = $('#form'); f.hidden = false;
+  const f = $('#form'); f.hidden = false; document.body.classList.add('noscroll');
   const rows = (n, vary) => Array.from({ length: n }, (_, i) => {
     const w = m.w[i] || { s: ['08:00', '13:00', '20:00'][i], e: ['10:00', '15:00', '22:00'][i] };
     return `<div class="row"><div><label for="ws${i}">Dose ${i + 1} ${vary ? 'earliest' : 'time'}</label><input type="time" id="ws${i}" value="${esc(w.s)}"></div>${vary ? `<div><label for="we${i}">Latest</label><input type="time" id="we${i}" value="${esc(w.e)}"></div>` : ''}</div>`;
   }).join('');
-  f.innerHTML = `<h3>${S.meds.some(x => x.id === id) ? 'Edit med' : 'New med'}</h3>
+  f.innerHTML = `<div class="topbar formbar"><button class="barbtn" type="button" id="fcancel">${'<svg width="10" height="16" viewBox="0 0 10 16" aria-hidden="true"><path d="M8 2L2 8l6 6" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/></svg>'}<span>Cancel</span></button><b id="ftitle">${S.meds.some(x => x.id === id) ? 'Edit med' : 'New med'}</b><button class="barbtn save" type="submit">Save</button></div>
+  <div class="fbody">
   ${formLabel ? '<p class="attached">FDA label info found. It will be saved with this med (tap About after saving).</p>' : ''}
   <label for="fn">Name</label><input id="fn" value="${esc(m.name)}" autocomplete="off" required>
   <div class="row"><div><label for="fd">Dose</label><input id="fd" value="${esc(m.dose)}" placeholder="50 mg" autocomplete="off"></div><div><label for="fx">Note</label><input id="fx" value="${esc(m.note)}" placeholder="With food" autocomplete="off"></div></div>
   <label for="fv">Reminder time</label><select id="fv"><option value="1">Varies within a window</option><option value="0">Same time every day</option></select>
   <label for="fk">Doses per day</label><select id="fk"><option>1</option><option>2</option><option>3</option></select>
   <div id="fw"></div>
-  <div class="acts"><button class="btn" type="submit">Save</button><button class="btn ghost" type="button" id="fcancel">Cancel</button>${S.meds.some(x => x.id === id) ? '<button class="btn danger" type="button" id="fdel">Delete</button>' : ''}</div>`;
+  ${S.meds.some(x => x.id === id) ? '<div class="acts"><button class="btn danger" type="button" id="fdel">Delete this med</button></div>' : ''}</div>`;
   $('#fv').value = m.vary ? '1' : '0'; $('#fk').value = String(m.w.length);
   const redraw = () => { $('#fw').innerHTML = rows(+$('#fk').value, $('#fv').value === '1'); };
   redraw();
   $('#fk').onchange = redraw; $('#fv').onchange = redraw;
-  $('#fcancel').onclick = () => { f.hidden = true; };
+  $('#fcancel').onclick = closeForm;
+  f.onkeydown = e => { if (e.key === 'Escape') closeForm(); };
   if ($('#fdel')) $('#fdel').onclick = () => {
     const b = $('#fdel');
-    if (b.dataset.sure) { S.meds = S.meds.filter(x => x.id !== id); S.medsAt = Date.now(); f.hidden = true; save(); renderMeds(); toast('Med deleted.'); }
+    if (b.dataset.sure) { S.meds = S.meds.filter(x => x.id !== id); S.medsAt = Date.now(); closeForm(); save(); renderMeds(); toast('Med deleted.'); }
     else { b.dataset.sure = '1'; b.textContent = 'Tap again to delete'; }
   };
-  f.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+  f.scrollTop = 0;
   if (!id && !prefill) $('#fn').focus(); // only for a brand-new med typed by hand
 }
+function closeForm() { $('#form').hidden = true; document.body.classList.remove('noscroll'); }
 $('#form').addEventListener('submit', e => {
   e.preventDefault();
   const n = +$('#fk').value, vary = $('#fv').value === '1', w = [];
@@ -219,7 +225,7 @@ $('#form').addEventListener('submit', e => {
   const i = S.meds.findIndex(x => x.id === m.id);
   if (i >= 0) S.meds[i] = m; else S.meds.push(m);
   S.medsAt = Date.now();
-  $('#form').hidden = true; save(); renderMeds(); toast('Saved.');
+  closeForm(); save(); renderMeds(); toast('Saved.');
 });
 
 // ---- Settings ----
@@ -254,7 +260,7 @@ $('#wipe').onclick = e => {
 // ---- shared ----
 function celebrate(n, t, p) { $('#celN').textContent = n; $('#celT').textContent = t; $('#celP').textContent = p; $('#cel').classList.add('on'); $('#celX').focus(); }
 const closeCel = () => $('#cel').classList.remove('on');
-$('#celX').onclick = closeCel;
+$('#celX').onclick = closeCel; $('#celClose').onclick = closeCel;
 $('#cel').addEventListener('click', e => { if (e.target.id === 'cel') closeCel(); });
 document.addEventListener('keydown', e => { if (e.key === 'Escape') closeCel(); });
 let toastT;

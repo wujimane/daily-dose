@@ -71,7 +71,7 @@
   <p class="muted">Give each dose a window. Meds set to vary get a different time inside that window every day.</p>
   <div class="two" style="margin-top:16px">
     <div><div id="meds"></div><div class="acts"><button class="btn" id="scanbtn">Scan a bottle</button><button class="btn ghost" id="add">Add by hand</button></div></div>
-    <form class="panel" id="form" hidden style="margin-top:10px"></form>
+    <form class="formsheet" id="form" hidden role="dialog" aria-modal="true" aria-labelledby="ftitle"></form>
   </div>
 </div></section>
 
@@ -121,7 +121,7 @@
   <a class="tab" href="#settings" data-v="settings"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M4 7h10M18 7h2M4 17h4M12 17h8"/><circle cx="16" cy="7" r="2"/><circle cx="10" cy="17" r="2"/></svg>Settings</a>
 </nav>
 
-<div id="cel" role="dialog" aria-modal="true" aria-labelledby="celT"><div class="box"><div class="big" id="celN"></div><h2 id="celT"></h2><p class="muted" id="celP"></p><button class="btn" id="celX">Keep going</button></div></div>
+<div id="cel" role="dialog" aria-modal="true" aria-labelledby="celT"><div class="box"><button class="celx" type="button" id="celClose" aria-label="Close"><svg width="14" height="14" viewBox="0 0 14 14" aria-hidden="true"><path d="M2 2l10 10M12 2L2 12" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"/></svg></button><div class="big" id="celN"></div><h2 id="celT"></h2><p class="muted" id="celP"></p><button class="btn" id="celX">Keep going</button></div></div>
 
 <script src="store.js"></script>
 <script src="app.js"></script>

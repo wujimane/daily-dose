@@ -159,7 +159,7 @@ function grow() {
 // ---- reports (full-screen) ----
 function openSheet(html, onClose) {
   const el = $g('#rep');
-  el.innerHTML = `<div class="sheet" role="dialog" aria-modal="true" aria-labelledby="rep-t">${html}<div class="acts" style="justify-content:center"><button class="btn" id="rep-x">Close</button></div></div>`;
+  el.innerHTML = `${sheetBar('id="rep-x"')}<div class="sheet" role="dialog" aria-modal="true" aria-labelledby="rep-t">${html}</div>`;
   el.hidden = false; document.body.classList.add('noscroll');
   el.scrollTop = 0; $g('#rep-x').focus();
   const close = () => { el.hidden = true; el.innerHTML = ''; document.body.classList.remove('noscroll'); cancelAnimationFrame(anim); if (onClose) onClose(); };

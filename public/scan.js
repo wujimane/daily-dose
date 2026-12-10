@@ -207,9 +207,9 @@ const strengthIn = text => (/(\d+(?:\.\d+)?)\s?(mg|mcg|g|ml|iu|units?)\b/i.exec(
 
 // ---- sheet UI ----
 let state = { busy: false, status: '', results: [], err: '', hint: '', attachTo: null };
-function sheet(html) {
+function sheet(html, back = '') {
   const el = $('#rep');
-  el.innerHTML = `<div class="sheet scan" role="dialog" aria-modal="true" aria-labelledby="sc-t">${html}</div>`;
+  el.innerHTML = `${sheetBar('data-sc="close"', back)}<div class="sheet scan" role="dialog" aria-modal="true" aria-labelledby="sc-t">${html}</div>`;
   el.hidden = false; document.body.classList.add('noscroll'); el.scrollTop = 0;
 }
 function close() { stopCam(); const el = $('#rep'); el.hidden = true; el.innerHTML = ''; document.body.classList.remove('noscroll'); state.attachTo = null; }
@@ -231,8 +231,7 @@ function renderScan(query = '') {
   <p class="muted" style="margin-top:4px">On a pharmacy bottle, hold the label in view and tap <b>Read the label</b>. Barcodes and QR codes work when they carry the drug's code (most boxes from the drug maker do).</p>
   <label for="sc-q">Or search by name</label><div class="sc-search"><input id="sc-q" autocomplete="off" placeholder="e.g. sertraline" value="${esc(query || (m ? m.name : ''))}"><button class="btn ghost" data-sc="search">Search</button></div>
   <div id="sc-res">${results()}</div>
-  <p class="sc-note">Nothing from the camera is saved or sent. Lookups go straight to the FDA's public drug database and include only the drug code or name.</p>
-  <div class="acts" style="justify-content:center"><button class="btn ghost" data-sc="close">Close</button></div>`);
+  <p class="sc-note">Nothing from the camera is saved or sent. Lookups go straight to the FDA's public drug database and include only the drug code or name.</p>`, m ? `data-sc="about" data-id="${esc(m.id)}"` : '');
 }
 const update = () => { const r = $('#sc-res'); if (r) r.innerHTML = results(); };
 async function run(fn) {
@@ -245,7 +244,17 @@ async function run(fn) {
 const setStatus = s => { state.status = s; update(); };
 const setQuery = v => { const i = $('#sc-q'); if (i && v) i.value = v; };
 // the same search the Search button runs
-const searchName = (v, text = '') => byNames(v.split(/\s+/).concat([v]), text);
+// Typed or read name → the whole name first; for several words, every word must appear in the result's name
+// (so "vitamin d3" doesn't list everything with "vitamin" in it).
+async function searchName(v, text = '') {
+  const words = v.toLowerCase().split(/\s+/).filter(Boolean);
+  const whole = await byNames([v], text);
+  if (whole.length || words.length < 2) return whole;
+  const all = r => { const t = (r.name + ' ' + (r.generic || '') + ' ' + (r.label?.brand || '') + ' ' + (r.label?.generic || '')).toLowerCase(); return words.every(w => t.includes(w)); };
+  const r = (await byNames(words.concat([v]), text)).filter(all);
+  if (!r.length) state.err = `Nothing in the FDA's database matched "${v}". Vitamins and supplements usually aren't in it. Check the spelling, or try just the drug's name.`;
+  return r;
+}
 
 async function fromNdc(ndc, list) { setStatus('Looking it up…'); const r = await byNdc(ndc, list); if (r[0]) setQuery(r[0].name); return r; }
 // Label text → printed NDC if there is one (exact), else the drug name next to the strength, else any likely words.
@@ -389,7 +398,7 @@ function about(id) {
   const L = m.label;
   if (!L) {
     sheet(`<p class="rep-k">About this med</p><h2 id="sc-t">${esc(m.name)}${m.dose ? ' ' + esc(m.dose) : ''}</h2><p class="muted">There's no label information saved for this med yet. Look it up in the FDA's database to see its warnings, side effects and directions here, even offline. Vitamins and supplements usually aren't in it.</p>
-    <div class="acts"><button class="btn" data-sc="find" data-id="${esc(id)}">Look it up</button><button class="btn ghost" data-sc="close">Close</button></div>`);
+    <div class="acts"><button class="btn" data-sc="find" data-id="${esc(id)}">Look it up</button></div>`);
     return;
   }
   const boxed = L.sections.find(s => s[0] === 'Boxed warning'), rest = L.sections.filter(s => s !== boxed);
@@ -402,7 +411,7 @@ function about(id) {
   : `<div class="secs">${rest.map(([t, x]) => `<details><summary>${esc(t)}</summary><div class="sx">${readable(x)}</div></details>`).join('') || '<p>No details in this label.</p>'}</div>`}
   ${L.updated && daysSince(L.updated) <= 45 ? `<p class="sc-status">The FDA updated this label${L.eff ? ` (revised ${esc(L.eff)})` : ''}. What you see here is the new version.</p>` : ''}
   <p class="sc-note">From the FDA label${L.eff ? ` revised ${esc(L.eff)}` : ''}, last checked ${esc(L.checked || L.at)}. Sections are shortened.${L.setId ? ` <a href="https://dailymed.nlm.nih.gov/dailymed/lookup.cfm?setid=${encodeURIComponent(L.setId)}" target="_blank" rel="noopener">Read the full label on DailyMed</a>.` : ''} This isn't medical advice: follow your prescriber and pharmacist, and ask them about anything here.</p>
-  <div class="acts" style="justify-content:center"><button class="btn ghost" data-sc="find" data-id="${esc(id)}">Update label</button><button class="btn" data-sc="close">Close</button></div>`);
+  <div class="acts" style="justify-content:center"><button class="btn ghost" data-sc="find" data-id="${esc(id)}">Update label</button></div>`);
 }
 
 function open(attachTo = null) { state = { busy: false, status: '', results: [], err: '', attachTo }; renderScan(); if (!attachTo) startCam(); }
@@ -412,6 +421,7 @@ document.addEventListener('click', e => {
   if (a === 'close') close();
   else if (a === 'pick') pick(+b.dataset.i);
   else if (a === 'cam') startCam();
+  else if (a === 'about') { const id = b.dataset.id; stopCam(); about(id); }
   else if (a === 'read') readLabel();
   else if (a === 'find') { open(b.dataset.id); const v = $('#sc-q').value.trim(); if (v) run(() => searchName(v)); }
   else if (a === 'search') { const v = $('#sc-q').value.trim(); if (v) { stopCam(); run(() => searchName(v)); } }
@@ -451,5 +461,5 @@ const kick = () => setTimeout(refreshLabels, 4000);
 if (window.DD_READY) kick(); else document.addEventListener('dd-ready', kick, { once: true });
 document.addEventListener('visibilitychange', () => { if (!document.hidden) kick(); });
 
-window.DDScan = { open, about, _test: { guideFrom, readable, fromCode, refreshLabels, fromText, drugName, ndcInText, ndcFrom, productNdcs, byNdc, byNames, nameWords, strengthIn, labelFrom, readBarcode, shrink } };
+window.DDScan = { open, about, _test: { searchName, guideFrom, readable, fromCode, refreshLabels, fromText, drugName, ndcInText, ndcFrom, productNdcs, byNdc, byNames, nameWords, strengthIn, labelFrom, readBarcode, shrink } };
 }
