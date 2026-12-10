@@ -1,5 +1,5 @@
 // Offline support: serve the app from cache, refresh it in the background.
-const CACHE = 'daily-dose-v4';
+const CACHE = 'daily-dose-v5';
 const SHELL = ['./', './index.html', './styles.css', './app.js', './store.js', './account.js', './manifest.webmanifest', './icons/icon-192.png', './icons/apple-touch-icon.png'];
 
 self.addEventListener('install', e => {

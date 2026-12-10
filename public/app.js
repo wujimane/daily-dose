@@ -66,27 +66,48 @@ function rollover() {
 }
 
 // ---- plant picture ----
-function plant(n) {
-  let st = 0; STAGES.forEach(([t], i) => { if (n >= t) st = i; });
-  const h = 24 + st * 21, top = 196 - h, lv = Math.min(st * 2, 12);
+// t is growth progress from 0 (seed) to 1 (today's plant), so the plant can be drawn mid-growth.
+const clamp01 = x => Math.max(0, Math.min(1, x));
+function stageOf(n) { let st = 0; STAGES.forEach(([t], i) => { if (n >= t) st = i; }); return st; }
+function drawPlant(st, t = 1) {
+  const h = 24 + st * 21, grown = h * t, top = 196 - h, tip = 196 - grown, lv = Math.min(st * 2, 12);
   let leaves = '';
   for (let i = 0; i < lv; i++) {
-    const y = 196 - (i + 1) * h / (lv + 1), sd = i % 2 ? 1 : -1, sz = 13 + Math.min(i, 5) * 1.6;
-    leaves += `<g transform="translate(120 ${y.toFixed(1)}) rotate(${sd * -35})"><ellipse cx="${sd * sz}" cy="0" rx="${sz}" ry="${(sz * .45).toFixed(1)}" fill="var(--leaf)"/><path d="M0 0H${sd * sz * 1.7}" stroke="var(--leafD)" stroke-width="1.5"/></g>`;
+    const y = 196 - (i + 1) * h / (lv + 1), k = clamp01((grown - (196 - y)) / 16);
+    if (k <= 0) continue;
+    const sd = i % 2 ? 1 : -1, sz = 13 + Math.min(i, 5) * 1.6;
+    leaves += `<g transform="translate(120 ${y.toFixed(1)}) rotate(${sd * -35}) scale(${k.toFixed(3)})"><ellipse cx="${sd * sz}" cy="0" rx="${sz}" ry="${(sz * .45).toFixed(1)}" fill="var(--plantLeaf)"/><path d="M0 0H${sd * sz * 1.7}" stroke="var(--leafD)" stroke-width="1.5"/></g>`;
   }
   let flowers = '';
-  const fl = st >= 7 ? 3 : st >= 6 ? 2 : st >= 5 ? 1 : 0;
-  for (let f = 0; f < fl; f++) {
+  const fl = st >= 7 ? 3 : st >= 6 ? 2 : st >= 5 ? 1 : 0, fk = clamp01((t - .82) / .18);
+  for (let f = 0; f < fl && fk > 0; f++) {
     const x = f === 0 ? 120 : f === 1 ? 96 : 146, y = f === 0 ? top : top + 30, bud = st === 5;
-    flowers += `<g transform="translate(${x} ${y})">${f ? `<path d="M${120 - x} ${top - y + 8}Q${(120 - x) / 2} 6 0 0" stroke="var(--leafD)" stroke-width="3" fill="none"/>` : ''}${bud ? '<ellipse rx="7" ry="10" fill="#ff8fab"/>' : [0, 72, 144, 216, 288].map(a => `<ellipse rx="7" ry="12" cy="-10" fill="#ff8fab" transform="rotate(${a})"/>`).join('') + '<circle r="6" fill="#ffd34d"/>'}</g>`;
+    flowers += `<g transform="translate(${x} ${y})">${f ? `<path d="M${120 - x} ${top - y + 8}Q${(120 - x) / 2} 6 0 0" stroke="var(--leafD)" stroke-width="3" fill="none" opacity="${fk.toFixed(2)}"/>` : ''}<g transform="scale(${fk.toFixed(3)})">${bud ? '<ellipse rx="7" ry="10" fill="#ff8fab"/>' : [0, 72, 144, 216, 288].map(a => `<ellipse rx="7" ry="12" cy="-10" fill="#ff8fab" transform="rotate(${a})"/>`).join('') + '<circle r="6" fill="#ffd34d"/>'}</g></g>`;
   }
-  const seed = st === 0 ? '<ellipse cx="120" cy="190" rx="9" ry="6" fill="#8a5a33"/>' : '';
-  $('#plant').innerHTML = `<ellipse cx="120" cy="252" rx="70" ry="7" fill="#00000030"/>
-  ${st ? `<path d="M120 200Q${116 + st} ${top + h / 2} 120 ${top}" stroke="var(--leafD)" stroke-width="5" fill="none" stroke-linecap="round"/>` : ''}${leaves}${flowers}
+  const seedK = st === 0 ? 1 : clamp01(1 - t * 6);
+  const seed = seedK > 0 ? `<ellipse cx="120" cy="190" rx="9" ry="6" fill="#8a5a33" opacity="${seedK.toFixed(2)}"/>` : '';
+  const stem = st && grown > 2 ? `<path d="M120 200Q${116 + st * t} ${(tip + 200) / 2} 120 ${tip.toFixed(1)}" stroke="var(--leafD)" stroke-width="5" fill="none" stroke-linecap="round"/>` : '';
+  $('#plant').innerHTML = `<ellipse cx="120" cy="252" rx="70" ry="7" fill="#00000030"/>${stem}${leaves}${flowers}
   <path d="M68 196h104l-12 56H80z" fill="var(--pink)"/><path d="M128 196h44l-12 56h-38z" fill="var(--pinkD)"/>
   <rect x="62" y="188" width="116" height="16" rx="5" fill="var(--pink)"/><rect x="62" y="188" width="116" height="5" rx="2.5" fill="#fff" opacity=".55"/>
   <ellipse cx="120" cy="191" rx="52" ry="4" fill="#6b4426"/>${seed}`;
-  $('#stage').textContent = STAGES[st][1];
+  // During the time-lapse the label walks through the stages the plant passes.
+  $('#stage').textContent = STAGES[t >= 1 ? st : Math.min(st, Math.floor(t * (st + 1)))][1];
+}
+let growing = 0;
+function plant(n) { if (!growing) drawPlant(stageOf(n), 1); }
+// Time-lapse: replay the plant growing from a seed to where your streak has it today.
+function growPlant(n) {
+  const st = stageOf(n);
+  cancelAnimationFrame(growing); growing = 0;
+  if (st === 0 || matchMedia('(prefers-reduced-motion: reduce)').matches) return drawPlant(st, 1);
+  const dur = 900 + st * 160, t0 = performance.now();
+  const step = now => {
+    const p = clamp01((now - t0) / dur), e = 1 - (1 - p) ** 3;
+    drawPlant(st, e);
+    growing = p < 1 ? requestAnimationFrame(step) : 0;
+  };
+  drawPlant(st, 0); growing = requestAnimationFrame(step);
 }
 
 // ---- Today ----
@@ -238,6 +259,7 @@ function route() {
   for (const s of document.querySelectorAll('.view')) s.hidden = s.id !== 'v-' + v;
   for (const a of document.querySelectorAll('.tab')) { if (a.dataset.v === v) a.setAttribute('aria-current', 'page'); else a.removeAttribute('aria-current'); }
   render(v);
+  if (v === 'today') growPlant(S.streak + (isDone(today()) ? 1 : 0));
   window.scrollTo(0, 0);
 }
 const curView = () => ['today', 'meds', 'settings'].find(v => !$('#v-' + v).hidden) || 'today';

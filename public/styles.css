@@ -4,9 +4,12 @@
    COLOUR leaf green band, white ground, pharmacy pink pot, flame orange accent, ice blue for freezes
    TYPE Fredoka for numbers and titles, Figtree for text
    LAYOUT app shell with bottom tabs: Today, Meds, Settings. Today = green band (plant + streak) then the plan */
-:root{color-scheme:light dark;--bg:light-dark(#ffffff,#0d1711);--ink:light-dark(#13221a,#e8f3ec);--mute:light-dark(#5b6b61,#9db3a5);--band:light-dark(#1f8a4c,#123d25);--leaf:light-dark(#2a9a56,#4cc27a);--leafD:light-dark(#1b6e3c,#2b8a52);--pale:light-dark(#e9f6ee,#15261c);--pink:#ffd6e0;--pinkD:#f0a9bb;--fire:#ff7a1a;--line:light-dark(#d8e6dd,#24382b);--card:light-dark(#ffffff,#122019);--warn:light-dark(#b4480a,#ffa86b)}
+:root{color-scheme:light dark;--bg:light-dark(#ffffff,#0d1711);--ink:light-dark(#13221a,#e8f3ec);--mute:light-dark(#5b6b61,#9db3a5);--band:light-dark(#1f8a4c,#123d25);--leaf:light-dark(#2a9a56,#4cc27a);--leafD:light-dark(#1b6e3c,#2b8a52);--pale:light-dark(#e9f6ee,#15261c);--pink:#ffd6e0;--pinkD:#f0a9bb;--fire:#ff7a1a;--line:light-dark(#d8e6dd,#24382b);--card:light-dark(#ffffff,#122019);--warn:light-dark(#b4480a,#ffa86b);--plantLeaf:#7fd99b}
 *{box-sizing:border-box;min-width:0}
 html,body{margin:0}
+/* iPhone Home Screen apps misplace fixed bottom bars on pages shorter than the screen: always fill it. */
+html{min-height:calc(100% + env(safe-area-inset-top,0px));background:var(--bg)}
+body{min-height:100vh;min-height:100lvh}
 body{background:var(--bg);color:var(--ink);font:16px/1.55 Figtree,system-ui,sans-serif;overflow-x:clip;-webkit-tap-highlight-color:transparent;padding-bottom:calc(72px + env(safe-area-inset-bottom,0px))}
 h1,h2,.num{font-family:Fredoka,Figtree,sans-serif;letter-spacing:-.02em;line-height:1.05;margin:0}
 h1{font-size:clamp(30px,4.5vw,46px);text-wrap:balance}
@@ -108,3 +111,4 @@ body.gated .view,body.gated nav,body.booting .view,body.booting nav{display:none
 .gcard{background:var(--card);color:var(--ink);border-radius:24px;padding:22px;max-width:440px;margin:0 auto;box-shadow:0 8px 0 #00000022}
 .gcard h2{font-size:26px}
 .gfoot{text-align:center;font-size:13px;opacity:.8;margin:18px auto 0;max-width:440px}
+html:has(body.gated),html:has(body.booting){background:var(--band)}
