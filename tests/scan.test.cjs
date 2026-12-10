@@ -29,6 +29,7 @@ const fs = require('fs');
   await p.goto(BASE + '/');
   await lbl(['WALGREENS #04521  (555) 123-4567', 'JANE M SMITH', 'FLUOXETINE HCL 20MG CAP', 'TAKE 1 CAPSULE BY MOUTH EVERY MORNING', 'DR. ROBERT BROWN   QTY: 30', 'REFILLS: 3   MFG: AUROBINDO'], 'flu.png');
   await lbl(['WALGREENS #04521  (555) 123-4567', 'JANE M SMITH', 'FLUOXETINE HCL 20MG CAP', 'TAKE 1 CAPSULE BY MOUTH EVERY MORNING', 'NDC 59651-0899-00   QTY: 30', 'DR. ROBERT BROWN'], 'flundc.png');
+  await lbl(['CVS PHARMACY  (555) 222-0101', 'JANE M SMITH', 'FLU0XETINE HCL 28MG CAP', 'TAKE 1 CAPSULE BY MOUTH DAILY', 'QTY: 90   REFILLS: 1', 'DR. ROBERT BROWN'], 'flubad.png');
 
   await p.fill('#em', 'cam' + Date.now() + '@test.dev');
   await p.click('[data-acct] [data-a=email]');
@@ -71,6 +72,23 @@ const fs = require('fs');
     await p.click('#sc-res [data-sc=pick] >> nth=0'); await p.waitForSelector('#form:not([hidden])');
     const sup = [await p.inputValue('#fq'), await p.inputValue('#fr'), await p.inputValue('#ff')];
     ok(sup.join() === '30,3,30', 'label QTY and REFILLS fill the supply: ' + sup.join());
+    await p.click('#fcancel'); await p.click('#scanbtn'); await p.waitForTimeout(400); await p.fill('#sc-q', q0);
+    await p.click('[data-sc=search]'); await done(); r = await rows();
+  }
+  { // a misread label: "FLU0XETINE" (zero) and a strength fluoxetine doesn't come in
+    const q0 = await p.inputValue('#sc-q');
+    await setCam('flubad.png');
+    await p.click('#sc-start'); await p.waitForSelector('#sc-read:not([hidden])'); await p.waitForTimeout(800);
+    await p.click('#sc-read'); await done();
+    const rb = await rows(); console.log('misread label', rb);
+    ok(rb.length && /fluoxetine/i.test(rb[0]), 'misread name corrected → fluoxetine');
+    await p.click('#sc-res [data-sc=pick] >> nth=0'); await p.waitForSelector('#form:not([hidden])', { timeout: 30000 });
+    const f = await p.evaluate(() => ({ dose: document.querySelector('#fd').value, hint: document.querySelector('.fhint')?.innerText || '', note: !!document.querySelector('.readnote'),
+      marked: [...document.querySelectorAll('.fromlabel')].map(e => e.id).join(), qty: document.querySelector('#fq').value }));
+    console.log('form', JSON.stringify(f));
+    ok(f.dose === '' && /28 mg/.test(f.hint), 'impossible strength left blank with a hint');
+    ok(f.note && f.marked === 'fd,fq,fr,ff' && f.qty === '90', 'fields read from the photo are highlighted');
+    await p.screenshot({ path: SP + 'c-misread-form.png' });
     await p.click('#fcancel'); await p.click('#scanbtn'); await p.waitForTimeout(400); await p.fill('#sc-q', q0);
     await p.click('[data-sc=search]'); await done(); r = await rows();
   }

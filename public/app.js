@@ -258,8 +258,9 @@ function openForm(id, prefill) {
   f.innerHTML = `<div class="topbar formbar"><button class="barbtn" type="button" id="fcancel">${'<svg width="10" height="16" viewBox="0 0 10 16" aria-hidden="true"><path d="M8 2L2 8l6 6" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/></svg>'}<span>Cancel</span></button><b id="ftitle">${S.meds.some(x => x.id === id) ? 'Edit med' : 'New med'}</b><button class="barbtn save" type="submit">Save</button></div>
   <div class="fbody">
   ${formLabel ? '<p class="attached">FDA label info found. It will be saved with this med (tap About after saving).</p>' : ''}
+  ${prefill && (prefill.read?.length || prefill.unsure) ? `<p class="readnote">⚠︎ Some details were read from your label's photo. Check the highlighted ones against the bottle.</p>` : ''}
   <label for="fn">Name</label><input id="fn" value="${esc(m.name)}" autocomplete="off" required>
-  <div class="row"><div><label for="fd">Dose</label><input id="fd" value="${esc(m.dose)}" placeholder="50 mg" autocomplete="off"></div><div><label for="fx">Note</label><input id="fx" value="${esc(m.note)}" placeholder="With food" autocomplete="off"></div></div>
+  <div class="row"><div><label for="fd">Dose</label><input id="fd" value="${esc(m.dose)}" placeholder="${prefill && prefill.unsure ? 'Check your label' : '50 mg'}" autocomplete="off">${prefill && prefill.unsure ? `<p class="fhint">We read "${esc(prefill.unsure)}", but ${esc(m.name)} doesn't come in that strength. Type it from the label.</p>` : ''}</div><div><label for="fx">Note</label><input id="fx" value="${esc(m.note)}" placeholder="With food" autocomplete="off"></div></div>
   <label for="fsch">Schedule</label><select id="fsch"><option value="0">Every day</option><option value="1">Only sometimes, no reminders</option></select>
   <p class="muted fprn" id="fprn">For things like a pain reliever you take now and then. It won't remind you or count toward your streak, and it's still checked against your other meds.</p>
   <div id="fsched"><label for="fv">Reminder time</label><select id="fv"><option value="1">Varies within a window</option><option value="0">Same time every day</option></select>
@@ -284,6 +285,8 @@ function openForm(id, prefill) {
     if (b.dataset.sure) { S.meds = S.meds.filter(x => x.id !== id); S.medsAt = Date.now(); closeForm(); save(); renderMeds(); toast('Med deleted.'); }
     else { b.dataset.sure = '1'; b.textContent = 'Tap again to delete'; }
   };
+  for (const id of (prefill && prefill.read) || []) { const i = $('#' + id); if (i) { i.classList.add('fromlabel'); i.addEventListener('input', () => i.classList.remove('fromlabel'), { once: true }); } }
+  if (prefill && prefill.unsure) $('#fd').classList.add('fromlabel');
   f.scrollTop = 0;
   if (!id && !prefill) $('#fn').focus(); // only for a brand-new med typed by hand
 }

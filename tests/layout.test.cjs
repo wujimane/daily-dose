@@ -16,6 +16,11 @@ const audit = () => {
     if (/^(INPUT|SELECT|TEXTAREA|BUTTON|LABEL|A|DIV|P|H1|H2|H3|SPAN|B|DETAILS|SECTION|FORM)$/.test(el.tagName) && getComputedStyle(el).position !== 'absolute' && (r.right > prr + 1 || r.left < pl - 1)) bad.push(`${name(el)} sticks out of ${name(p)} by ${Math.round(Math.max(r.right - prr, pl - r.left))}px`);
     if (el.tagName === 'SELECT' && el.selectedOptions[0]) { const c = document.createElement('canvas').getContext('2d'), st2 = getComputedStyle(el); c.font = `${st2.fontWeight} ${st2.fontSize} ${st2.fontFamily}`; const need = c.measureText(el.selectedOptions[0].text).width + parseFloat(st2.paddingLeft) + parseFloat(st2.paddingRight) + 34; if (need > el.clientWidth + 1) bad.push(`${name(el)} option text cut off ("${el.selectedOptions[0].text}")`); }
     if (/^(BUTTON)$/.test(el.tagName) && el.scrollWidth > el.clientWidth + 2) bad.push(`${name(el)} text clipped (${el.scrollWidth}>${el.clientWidth})`);
+    if (/^(BUTTON)$/.test(el.tagName) || (el.tagName === 'LABEL' && el.classList.contains('btn')) || (el.tagName === 'A' && el.classList.contains('btn'))) { // text must fit inside the padding, or it looks off-center
+      const cs = getComputedStyle(el), rg = document.createRange(); rg.selectNodeContents(el);
+      const tw = rg.getBoundingClientRect().width, room = el.clientWidth - parseFloat(cs.paddingLeft) - parseFloat(cs.paddingRight);
+      if (el.clientWidth && tw > room + 1) bad.push(`${name(el)} text runs into its padding (${Math.round(tw)}>${Math.round(room)})`);
+    }
   }
   // text contrast (WCAG AA: 4.5:1, or 3:1 for large/bold text)
   const rgb = c => { const m = c.match(/[\d.]+/g) || [0, 0, 0, 0]; return { r: +m[0], g: +m[1], b: +m[2], a: m[3] === undefined ? 1 : +m[3] }; };

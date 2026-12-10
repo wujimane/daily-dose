@@ -377,6 +377,56 @@ async function searchName(v, text = '') {
 
 async function fromNdc(ndc, list) { setStatus('Looking it up…'); const r = await byNdc(ndc, list); if (r[0]) setQuery(r[0].name); return r; }
 // Label text → printed NDC if there is one (exact), else the drug name next to the strength, else any likely words.
+// ---- reading a label well ----
+// 1. Fix misread letters in drug names ("FLUOXETlNE", "LISIN0PRIL") against a list of real drug-name words.
+let NAMES = null;
+const names = async () => { if (!NAMES) { await loadScript(abs('drugnames.js')); NAMES = new Set(window.DD_NAMES.split(' ').concat(SALTS.source.replace(/\\b|[()]/g, '').split('|'))); } return NAMES; };
+const LOOKALIKE = ['li', 'l1', 'i1', 'o0', 's5', 'b8', 'ec', 'uv', 'nh', 'gq', 'z2', 'mn', 'rn'];
+const subCost = (a, b) => a === b ? 0 : LOOKALIKE.some(p => (p[0] === a && p[1] === b) || (p[0] === b && p[1] === a)) ? 0.5 : 1;
+function dist(a, b, max) {
+  if (Math.abs(a.length - b.length) > max) return max + 1;
+  let prev = Array.from({ length: b.length + 1 }, (_, j) => j);
+  for (let i = 1; i <= a.length; i++) {
+    const cur = [i]; let low = i;
+    for (let j = 1; j <= b.length; j++) { cur[j] = Math.min(prev[j] + 1, cur[j - 1] + 1, prev[j - 1] + subCost(a[i - 1], b[j - 1])); low = Math.min(low, cur[j]); }
+    if (low > max) return max + 1;
+    prev = cur;
+  }
+  return prev[b.length];
+}
+function fixWord(w) {
+  const low = w.toLowerCase();
+  if (!/[a-z]/.test(low) || /^\d/.test(low) || NAMES.has(low) || STOP.has(low)) return w;
+  const max = low.length >= 10 ? 2 : low.length >= 7 ? 1.5 : 1;
+  let best = null, bd = max + 1, tie = false;
+  for (const n of NAMES) { const d = dist(low, n, max); if (d < bd) { bd = d; best = n; tie = false; } else if (d === bd) tie = true; }
+  if (!best || bd > max || tie) return w;
+  const up = (w.match(/[A-Z]/g) || []).length, lo = (w.match(/[a-z]/g) || []).length;
+  return up >= lo ? best.toUpperCase() : w[0] === w[0].toUpperCase() ? best[0].toUpperCase() + best.slice(1) : best;
+}
+const fixText = t => t.replace(/[A-Za-z0-9]{5,}/g, w => /[A-Za-z]{3}/.test(w) ? fixWord(w) : w);
+// What a label says, field by field.
+function parseLabel(raw) {
+  const text = fixText(raw), name = drugName(text);
+  return { text, ndcs: ndcInText(raw) || ndcInText(text), name, known: !!name && name.toLowerCase().split(' ').some(w => NAMES.has(w)),
+    dose: strengthIn((text.split('\n').find(l => name && l.toLowerCase().includes(name.toLowerCase().split(' ').pop())) || '') + ' ' + text),
+    want: /\b(CAP|CAPS|CAPSULES?)\b/i.test(text) ? 'Capsule' : /\b(TAB|TABS|TABLETS?)\b/i.test(text) ? 'Tablet' : '', rx: rxInfo(text) };
+}
+// 3. Several reads of the label: keep, field by field, what most of them say.
+const key = p => [p.name.toLowerCase(), p.dose, p.rx?.n, p.rx?.refills].join('|');
+const sure = p => !!(p.ndcs || (p.known && p.dose));
+function vote(reads) {
+  const pick = f => { const c = new Map(); reads.forEach(r => { const v = f(r); if (v != null && v !== '') c.set(JSON.stringify(v), (c.get(JSON.stringify(v)) || 0) + 1); });
+    const best = [...c].sort((a, b) => b[1] - a[1])[0]; return best ? JSON.parse(best[0]) : null; };
+  const out = Object.assign({}, reads.find(r => r.known) || reads[0]);
+  out.name = pick(r => r.known ? r.name : null) || pick(r => r.name) || '';
+  out.dose = pick(r => r.dose) || ''; out.ndcs = pick(r => r.ndcs); out.want = pick(r => r.want) || '';
+  const n = pick(r => r.rx?.n), rf = pick(r => r.rx?.refills);
+  out.rx = n == null && rf == null ? null : { n, qty: n, refills: rf, per: 1 };
+  out.text = reads.map(r => r.text).join('\n');
+  return out;
+}
+
 // "QTY: 30" and "REFILLS: 3" (or "NO REFILLS") on a pharmacy label → the med's supply
 function rxInfo(text) {
   const q = /\b(?:QTY|QUANTITY|DISP(?:ENSED)?)\W{0,4}(\d{1,4})\b/i.exec(text), r = /\bREF(?:ILLS?)?(?:\s*LEFT|\s*REMAINING)?\W{0,4}(\d{1,2})\b/i.exec(text);
@@ -384,13 +434,14 @@ function rxInfo(text) {
   if (!q && !r && !none) return null;
   return { n: q ? +q[1] : null, qty: q ? +q[1] : null, refills: none ? 0 : r ? +r[1] : null, per: 1 };
 }
-async function fromText(text) {
-  state.rx = rxInfo(text);
-  const dose = strengthIn(text), want = /\b(CAP|CAPS|CAPSULES?)\b/i.test(text) ? 'Capsule' : /\b(TAB|TABS|TABLETS?)\b/i.test(text) ? 'Tablet' : '';
-  const withDose = r => { r.forEach(x => { if (!x.dose) x.dose = dose; }); return want ? r.sort((a, b) => (b.form.endsWith(want.toLowerCase()) || b.form === want) - (a.form.endsWith(want.toLowerCase()) || a.form === want)) : r; };
-  const ndcs = ndcInText(text);
+async function fromText(text) { await names(); return fromParsed(parseLabel(text)); }
+async function fromParsed(p) {
+  state.rx = p.rx;
+  const { text, dose, want } = p;
+  const withDose = r => { r.forEach(x => { if (!x.dose && dose) { x.dose = dose; x.doseRead = true; } }); return want ? r.sort((a, b) => (b.form.endsWith(want.toLowerCase()) || b.form === want) - (a.form.endsWith(want.toLowerCase()) || a.form === want)) : r; };
+  const ndcs = p.ndcs;
   if (ndcs) { const r = await fromNdc('', ndcs); if (r.length) return r; }
-  const name = drugName(text);
+  const name = p.name;
   setStatus('Looking it up…');
   if (name) { setQuery(name.toLowerCase()); const r = await searchName(name.toLowerCase(), text); if (r.length) return withDose(r); }
   return withDose(await byNames(nameWords(text), text));
@@ -471,22 +522,50 @@ function tick() {
 }
 async function readLabel() {
   if (!cam) return;
-  const c = frame(false); if (!c) return;
-  stopCam();
-  await run(async () => { setStatus('Reading the label…'); return fromText(await readText(c, p => setStatus(`Reading the label… ${p}%`))); });
+  // three frames a moment apart; read the first, and the others only if it isn't clear
+  const frames = [];
+  for (let i = 0; i < 3; i++) { const c = frame(false); if (c) frames.push(c); if (i < 2) await new Promise(r => setTimeout(r, 250)); }
+  stopCam(); if (!frames.length) return;
+  await run(async () => {
+    await names();
+    const reads = [];
+    for (let i = 0; i < frames.length; i++) {
+      const what = i ? `Checking it again (${i + 1} of 3)…` : 'Reading the label…';
+      setStatus(what);
+      reads.push(parseLabel(await readText(frames[i], pc => setStatus(`${what} ${pc}%`))));
+      if (i === 0 && sure(reads[0]) && frames.length === 1) break;
+      if (i === 1 && key(reads[0]) === key(reads[1]) && sure(reads[0])) break; // two reads agree
+    }
+    return fromParsed(vote(reads));
+  });
 }
 
 async function pick(i) {
   const r = state.results[i]; if (!r || state.busy) return;
   if (r.label && !r.label.cls?.length) { state.busy = true; setStatus(state.check ? 'Checking it against your meds…' : 'Getting its details…'); await enrich(r.label).catch(() => {}); state.busy = false; }
   if (state.check) { stopCam(); showCheck(r); return; }
+  let unsure = '';
+  if (r.doseRead && r.dose) { state.busy = true; setStatus('Checking the strength…'); const ok = await strengthOk(r).catch(() => true); state.busy = false; if (!ok) { unsure = r.dose; r.dose = ''; } }
   if (state.attachTo) {
     const id = state.attachTo;
     DD.setLabel(id, r.label);
     close(); about(id); return;
   }
   close();
-  DD.openMedForm({ name: r.name, dose: r.dose, note: r.form, label: r.label, ...(state.rx && state.rx.n != null ? { supply: state.rx } : {}) });
+  const sup = state.rx && state.rx.n != null ? state.rx : null;
+  // 4. mark what came from the photo, so it gets checked
+  const read = [r.doseRead && r.dose ? 'fd' : '', sup ? 'fq' : '', sup && sup.refills != null ? 'fr' : '', sup && sup.qty ? 'ff' : ''].filter(Boolean);
+  DD.openMedForm({ name: r.name, dose: r.dose, note: r.form, label: r.label, ...(sup ? { supply: sup } : {}), read, unsure });
+}
+
+// 2. A strength read off a label must be one the drug comes in (28 mg fluoxetine doesn't exist; 20 mg does).
+const amount = d => { const m = /(\d+(?:\.\d+)?)\s*(mg|mcg|g|ml|iu|units?)\b/i.exec(d || ''); return m ? +m[1] + ' ' + m[2].toLowerCase().replace(/s$/, '') : ''; };
+async function strengthOk(r) {
+  const want = amount(r.dose); if (!want) return true;
+  const ing = r.label?.subs?.[0] || plain(r.generic || r.label?.generic || r.name);
+  const found = await fda(`/ndc.json?search=${q(`generic_name:"${ing}"`)}&limit=100`);
+  const have = new Set(found.flatMap(p => (p.active_ingredients || []).map(a => amount(String(a.strength || '').replace(/\/1$/, '')))).filter(Boolean));
+  return !have.size || have.has(want);
 }
 
 // ---- "About this med" ----
@@ -618,5 +697,5 @@ function flags(meds) {
   for (const m of meds) { const h = checkAgainst(m, meds).filter(r => r.hits.length); if (h.length) out[m.id] = h.map(r => r.med.name); }
   return out;
 }
-window.DDScan = { open, about, check: () => open(null, true), flags, _test: { rxInfo, between, checkAgainst, lookFor, enrich, searchName, guideFrom, readable, fromCode, refreshLabels, fromText, drugName, ndcInText, ndcFrom, productNdcs, byNdc, byNames, nameWords, strengthIn, labelFrom, readBarcode, shrink } };
+window.DDScan = { open, about, check: () => open(null, true), flags, _test: { fixText: t => names().then(() => fixText(t)), parseLabel: t => names().then(() => parseLabel(t)), vote, strengthOk, amount, rxInfo, between, checkAgainst, lookFor, enrich, searchName, guideFrom, readable, fromCode, refreshLabels, fromText, drugName, ndcInText, ndcFrom, productNdcs, byNdc, byNames, nameWords, strengthIn, labelFrom, readBarcode, shrink } };
 }

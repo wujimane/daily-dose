@@ -38,6 +38,7 @@
 - "Sometimes I take" meds have no reminders and don't affect streaks. Their "took one" times are kept for 90 days, encrypted like the rest.
 
 ## Refill tracking
+- Reading a label happens on the device: misread letters are fixed against a bundled list of drug names, the strength is checked against the strengths the FDA lists for that drug (a lookup by drug name only), and fields read from the photo are highlighted to check.
 - Pills left, refills left and fill size are stored with the med, inside the encrypted data. The count drops as doses are tapped and is worked out on the device. The warning shows on Today about a week before running out.
 - Reading a pharmacy label fills in QTY and REFILLS from the photo, on the device. Nothing about the supply is sent to the pharmacy, the FDA or Daily Dose's server.
 
