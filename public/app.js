@@ -170,7 +170,7 @@ function takeToggle(k) {
 // ---- Meds ----
 function renderMeds() {
   $('#meds').innerHTML = S.meds.map(m => `<div class="med" data-id="${esc(m.id)}"><div><b>${esc(m.name)} ${esc(m.dose)}</b><p class="muted">${m.w.map(w => fmt(toM(w.s)) + (m.vary ? '–' + fmt(toM(w.e)) : '')).join(', ')} · ${m.vary ? 'varies daily' : 'same time daily'}${m.note ? ' · ' + esc(m.note) : ''}</p></div><span class="medb"><button class="btn ghost small" data-info="${esc(m.id)}" aria-label="About ${esc(m.name)}">${m.label && m.label.sections.some(s => s[0] === 'Boxed warning') ? '⚠︎ ' : ''}About</button><button class="btn ghost small" data-e="${esc(m.id)}">Edit</button></span></div>`).join('')
-    || '<div class="empty" style="margin-top:0"><h3>No meds yet</h3><p class="muted" style="margin:0">Tap Add a med to set up your first one.</p></div>';
+    || '<div class="empty" style="margin-top:0"><h3>No meds yet</h3><p class="muted" style="margin:0">Scan a bottle or add one by hand to get started.</p></div>';
 }
 let editing = null, formLabel = null;
 function openForm(id, prefill) {
@@ -186,7 +186,7 @@ function openForm(id, prefill) {
   ${formLabel ? '<p class="attached">FDA label info found. It will be saved with this med (tap About after saving).</p>' : ''}
   <label for="fn">Name</label><input id="fn" value="${esc(m.name)}" autocomplete="off" required>
   <div class="row"><div><label for="fd">Dose</label><input id="fd" value="${esc(m.dose)}" placeholder="50 mg" autocomplete="off"></div><div><label for="fx">Note</label><input id="fx" value="${esc(m.note)}" placeholder="With food" autocomplete="off"></div></div>
-  <label for="fv">Reminder time</label><select id="fv"><option value="1">Vary it within a window (keeps it fresh)</option><option value="0">Same time every day</option></select>
+  <label for="fv">Reminder time</label><select id="fv"><option value="1">Varies within a window</option><option value="0">Same time every day</option></select>
   <label for="fk">Doses per day</label><select id="fk"><option>1</option><option>2</option><option>3</option></select>
   <div id="fw"></div>
   <div class="acts"><button class="btn" type="submit">Save</button><button class="btn ghost" type="button" id="fcancel">Cancel</button>${S.meds.some(x => x.id === id) ? '<button class="btn danger" type="button" id="fdel">Delete</button>' : ''}</div>`;

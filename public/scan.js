@@ -44,7 +44,7 @@ const today = () => { const d = new Date(); return d.getFullYear() + '-' + Strin
 // Keep a trimmed copy of the label on the med, so it's readable offline.
 // The Medication Guide is the plain-language leaflet for patients. Split it at its question headings
 // ("What is the most important information I should know about …?", "How should I take …?").
-const FMT = 2; // bump when what's saved from a label changes, so saved labels are fetched again
+const FMT = 3; // bump when what's saved from a label changes, so saved labels are fetched again
 function guideFrom(arr) {
   const t = (Array.isArray(arr) ? arr.join(' ') : String(arr || '')).replace(/\s+/g, ' ').trim();
   if (!t) return null;
@@ -55,7 +55,8 @@ function guideFrom(arr) {
   heads.forEach((h, i) => {
     let body = t.slice(h.at, i + 1 < heads.length ? heads[i + 1].from : undefined).trim();
     body = body.replace(/\s*(This Medication Guide has been approved|For more information,? (go to|call)|Manufactured (by|for):?|Distributed by:?|Revised:?)\b[\s\S]*$/i, '').trim();
-    if (body.length > 20 && !/^(what is in|what are the ingredients)/i.test(h.q)) out.push([h.q, body.length > CAP ? body.slice(0, CAP).replace(/\s+\S*$/, '') + '…' : body]);
+    const max = CAP * 3; // the patient guide is what people read: keep much more of it
+    if (body.length > 20 && !/^(what is in|what are the ingredients)/i.test(h.q)) out.push([h.q, body.length > max ? body.slice(0, max).replace(/\s+\S*$/, '') + '…' : body]);
   });
   return out.length ? out.slice(0, 12) : null;
 }
@@ -366,7 +367,7 @@ function readable(raw, boxed) {
     .replace(/\s*[•●▪■]\s*/g, '\n• ')
     .replace(/\s(\d{1,2}\.\d{1,2})\s+(?=[A-Z])/g, '\n')                          // "17.1 General Information"
     .replace(/\s(\d{1,2}\.)\s+(?=[A-Z])/g, '\n$1 ')                                // "2. Serotonin syndrome"
-    .replace(/(^|\n\d{1,2}\.\s+|[A-Za-z\])]\.\s+|\)\s+)([A-Z][A-Za-z0-9 ,'/()-]{2,70}?):\s+/g, (m, a, term) => term.split(' ').length > 9 ? m : /^\n\d/.test(a) ? `\n§${a.trim()} ${term}§ ` : `${a}\n§${term}§ `)
+    .replace(/(^|\n\d{1,2}\.\s+|[A-Za-z\])]\.\s+|\)\s+)([A-Z][A-Za-z0-9 ,'/()-]{2,70}?):\s+/g, (m, a, term) => term.split(' ').length > 5 ? m : /^\n\d/.test(a) ? `\n§${a.trim()} ${term}§ ` : `${a}\n§${term}§ `)
     .split('\n').map(x => x.trim()).filter(Boolean);
   const out = [];
   for (const p of parts) {
@@ -387,7 +388,7 @@ function about(id) {
   const m = DD.get().meds.find(x => x.id === id); if (!m) return;
   const L = m.label;
   if (!L) {
-    sheet(`<p class="rep-k">${esc(m.name)}</p><h2 id="sc-t">About this med</h2><p class="muted">There's no label information saved for this med yet. Look it up in the FDA's database to see its warnings, side effects and directions here, even offline.</p>
+    sheet(`<p class="rep-k">About this med</p><h2 id="sc-t">${esc(m.name)}${m.dose ? ' ' + esc(m.dose) : ''}</h2><p class="muted">There's no label information saved for this med yet. Look it up in the FDA's database to see its warnings, side effects and directions here, even offline. Vitamins and supplements usually aren't in it.</p>
     <div class="acts"><button class="btn" data-sc="find" data-id="${esc(id)}">Look it up</button><button class="btn ghost" data-sc="close">Close</button></div>`);
     return;
   }

@@ -14,7 +14,8 @@ const audit = () => {
     const ps = getComputedStyle(p); if (ps.overflowX !== 'visible' && ps.overflowX !== 'clip' && ps.overflowX !== 'hidden' ? false : false) continue;
     const pr = p.getBoundingClientRect(), pl = pr.left + parseFloat(ps.borderLeftWidth), prr = pr.right - parseFloat(ps.borderRightWidth);
     if (/^(INPUT|SELECT|TEXTAREA|BUTTON|LABEL|A|DIV|P|H1|H2|H3|SPAN|B|DETAILS|SECTION|FORM)$/.test(el.tagName) && getComputedStyle(el).position !== 'absolute' && (r.right > prr + 1 || r.left < pl - 1)) bad.push(`${name(el)} sticks out of ${name(p)} by ${Math.round(Math.max(r.right - prr, pl - r.left))}px`);
-    if (/^(SELECT|BUTTON)$/.test(el.tagName) && el.scrollWidth > el.clientWidth + 2) bad.push(`${name(el)} text clipped (${el.scrollWidth}>${el.clientWidth})`);
+    if (el.tagName === 'SELECT' && el.selectedOptions[0]) { const c = document.createElement('canvas').getContext('2d'), st2 = getComputedStyle(el); c.font = `${st2.fontWeight} ${st2.fontSize} ${st2.fontFamily}`; const need = c.measureText(el.selectedOptions[0].text).width + parseFloat(st2.paddingLeft) + parseFloat(st2.paddingRight) + 34; if (need > el.clientWidth + 1) bad.push(`${name(el)} option text cut off ("${el.selectedOptions[0].text}")`); }
+    if (/^(BUTTON)$/.test(el.tagName) && el.scrollWidth > el.clientWidth + 2) bad.push(`${name(el)} text clipped (${el.scrollWidth}>${el.clientWidth})`);
   }
   // text contrast (WCAG AA: 4.5:1, or 3:1 for large/bold text)
   const rgb = c => { const m = c.match(/[\d.]+/g) || [0, 0, 0, 0]; return { r: +m[0], g: +m[1], b: +m[2], a: m[3] === undefined ? 1 : +m[3] }; };
@@ -37,6 +38,8 @@ const audit = () => {
     const ctx = await b.newContext({ colorScheme: scheme, viewport: { width, height: 700 }, isMobile: true, hasTouch: true, deviceScaleFactor: 1, userAgent: 'Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Mobile/15E148 Safari/604.1' });
     await ctx.addInitScript(() => { navigator.mediaDevices.getUserMedia = async () => { const c = document.createElement('canvas'); c.width = 640; c.height = 480; c.getContext('2d').fillRect(0, 0, 9, 9); return c.captureStream(5); }; });
     const p = await ctx.newPage();
+    const cdp = await ctx.newCDPSession(p); await cdp.send('WebAuthn.enable');
+    await cdp.send('WebAuthn.addVirtualAuthenticator', { options: { protocol: 'ctap2', transport: 'internal', hasResidentKey: true, hasUserVerification: true, isUserVerified: true, hasPrf: true, automaticPresenceSimulation: true } });
     const errs = []; p.on('pageerror', e => errs.push(e.message));
     const check = async label => { await p.waitForTimeout(350); const bad = await p.evaluate(audit); total += bad.length; console.log(`${width} ${scheme} ${label}: ${bad.length ? 'FAIL\n   ' + bad.slice(0, 8).join('\n   ') : 'ok'}`); if (bad.length) await p.screenshot({ path: `${SP}bad-${width}-${scheme}-${label.replace(/\W+/g, '-')}.png` }); };
     await p.goto(BASE + '/'); await check('gate');
@@ -44,7 +47,7 @@ const audit = () => {
     await p.waitForSelector('[data-acct] b.mono'); await check('code');
     await p.fill('#code', (await p.textContent('[data-acct] b.mono')).trim()); await p.click('[data-acct] [data-a=verify]');
     await p.waitForSelector('#consent'); await check('consent'); await p.check('#consent'); await p.click('[data-acct] [data-a=consent]');
-    await p.waitForSelector('[data-acct] [data-a=enter]'); await check('onboarding'); await p.click('[data-acct] [data-a=enter]');
+    await p.waitForSelector('[data-acct] [data-a=enter]'); await check('onboarding'); await p.click('[data-acct] [data-a=addface]'); await p.waitForTimeout(1500); await check('onboarding with Face ID'); await p.click('[data-acct] [data-a=enter]');
     await check('today');
     await p.goto(BASE + '/#meds'); await check('meds');
     await p.click('#add'); await p.fill('#fn', 'A very long medication name for testing layout'); await p.evaluate(() => { const v = document.querySelector('#fv'); if (v && !v.checked) v.click(); const k = document.querySelector('#fk'); if (k) { k.value = k.options[k.options.length - 1].value; k.dispatchEvent(new Event('change')); } });

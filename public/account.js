@@ -274,7 +274,7 @@ async function addFaceId() {
   const { cid, options } = await api('POST', '/api/reg/options', {});
   const cred = await navigator.credentials.create({ publicKey: creationOptions(options) });
   const { credId } = await api('POST', '/api/reg/verify', { cid, response: regJSON(cred) });
-  acct.credId = credId; if (acct.lock == null) acct.lock = 5; await saveAcct();
+  acct.credId = credId; if (acct.lock == null) acct.lock = 5; await saveAcct(); await DDStore.set('awayAt', Date.now()).catch(() => {});
   const unlocks = await linkPasskey(credId, prfOf(cred));
   await refreshInfo();
   msg = unlocks ? 'Face ID is on. It signs you in and unlocks your data, including on new iPhones with the same Apple Account.' : 'Face ID sign-in is on for this device.';
@@ -294,7 +294,7 @@ async function faceIdSignIn() {
 // ---- auto-lock: after time away, ask for Face ID before showing anything ----
 // Per device. Needs Face ID on this device, since the other ways in (approval from another device, recovery key)
 // are too slow for every open. Unlocking is a real sign-in checked by the server, with this device's passkey.
-const LOCKS = [[0, 'Immediately'], [1, 'After 1 minute'], [5, 'After 5 minutes'], [15, 'After 15 minutes'], [60, 'After 1 hour'], [-1, 'Off']];
+const LOCKS = [[0, 'Immediately'], [1, '1 minute'], [5, '5 minutes'], [15, '15 minutes'], [60, '1 hour'], [-1, 'Off']];
 const lockMins = () => acct.credId ? (acct.lock ?? 5) : -1;
 const lockable = () => acct.signedIn && dek && !onboarding && lockMins() >= 0;
 async function noteAway() { if (lockable()) { await DDStore.set('awayAt', Date.now()).catch(() => {}); if (lockMins() === 0) { locked = true; render(); } } }
@@ -347,7 +347,7 @@ function render() {
   if (locked && view !== 'recover') {
     h += `<h2>Daily Dose is locked</h2><p style="margin:0">Signed in as <b>${esc(acct.email || info.email || '')}</b>. Unlock with Face ID to see your meds.</p>${note}
     <div class="acts"><button class="btn" data-a="unlock">Unlock with Face ID</button></div>
-    <button class="linkbtn" data-a="userk">Use recovery key</button> <button class="linkbtn" data-a="signout">Sign out</button>`;
+    <div class="links"><button class="linkbtn" data-a="userk">Use recovery key</button><button class="linkbtn" data-a="signout">Sign out</button></div>`;
   } else if (pendingRk) {
     h += `<p style="margin:0">This is your <b>recovery key</b>. If you ever lose all your devices, it's the only way back into your data. We can't reset it for you. Save it somewhere safe, like your password manager.</p>
     <p class="rk">${esc(pendingRk)}</p>
@@ -382,7 +382,7 @@ function render() {
     const when = acct.lastSync ? new Date(acct.lastSync).toLocaleString(undefined, { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' }) : 'not yet';
     h += `<p style="margin:0">Signed in as <b>${esc(acct.email || info.email || '')}</b>. Encrypted sync is on. Last synced: ${esc(when)}.</p>${note}`;
     h += extras();
-    if (faceOK) h += `<div class="set"><span><b>Auto-lock</b><br><span class="muted">${acct.credId ? 'Ask for Face ID when you come back to the app.' : 'Turn on Face ID sign-in to lock the app when you leave it.'}</span></span>${acct.credId ? `<select id="locksel" aria-label="Auto-lock" style="width:auto;margin:0">${LOCKS.map(([v, t]) => `<option value="${v}"${v === lockMins() ? ' selected' : ''}>${t}</option>`).join('')}</select>` : ''}</div>`;
+    if (faceOK) h += `<div class="set"><span><b>Auto-lock</b><br><span class="muted">${acct.credId ? 'Ask for Face ID when you come back after this long.' : 'Turn on Face ID sign-in to lock the app when you leave it.'}</span></span>${acct.credId ? `<select id="locksel" aria-label="Auto-lock" style="width:auto;flex:none;margin:0">${LOCKS.map(([v, t]) => `<option value="${v}"${v === lockMins() ? ' selected' : ''}>${t}</option>`).join('')}</select>` : ''}</div>`;
     h += `<div class="acts"><button class="btn ghost" data-a="sync">Sync now</button><button class="btn ghost" data-a="signout">Sign out</button></div>
     <div class="acts"><button class="btn danger" data-a="delete" id="delacct">Delete account</button></div>`;
   } else {
@@ -436,7 +436,7 @@ document.addEventListener('click', async e => {
 document.addEventListener('change', async e => {
   if (e.target.id !== 'locksel') return;
   acct.lock = +e.target.value; await saveAcct(); await DDStore.set('awayAt', Date.now()).catch(() => {});
-  DD.toast(acct.lock < 0 ? 'Auto-lock is off.' : 'Auto-lock: ' + LOCKS.find(l => l[0] === acct.lock)[1].toLowerCase() + '.');
+  DD.toast(acct.lock < 0 ? 'Auto-lock is off.' : acct.lock === 0 ? 'Locks as soon as you leave.' : 'Locks after ' + LOCKS.find(l => l[0] === acct.lock)[1] + ' away.');
 });
 document.addEventListener('keydown', e => {
   if (e.key !== 'Enter') return;
@@ -465,6 +465,8 @@ async function boot() {
 if (window.DD_READY) boot(); else document.addEventListener('dd-ready', boot, { once: true });
 document.addEventListener('visibilitychange', () => { if (document.hidden) noteAway(); else { checkLock(); sync(); checkRequests(); } });
 window.addEventListener('pagehide', noteAway);
+// while the app is open and unlocked, keep the last-seen time fresh (a save made while the page closes can be lost)
+setInterval(() => { if (!document.hidden && lockable() && !locked) DDStore.set('awayAt', Date.now()).catch(() => {}); }, 20000);
 window.addEventListener('online', () => sync());
 setInterval(checkRequests, 8000);
 }

@@ -177,3 +177,4 @@ body{overflow-wrap:break-word}
 .sech{margin:22px 0 0}
 .pro{margin-top:18px}.pro>summary{cursor:pointer;font-weight:700;min-height:48px;display:flex;align-items:center;border-top:1px solid #ffffff55}
 .secs summary{line-height:1.35;padding:10px 0}
+.links{display:flex;flex-wrap:wrap;gap:6px 20px;margin-top:4px}
