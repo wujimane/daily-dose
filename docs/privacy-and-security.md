@@ -17,6 +17,14 @@
 - Account deletion removes every row for the user (blob, passkeys, sessions, pending approvals, codes, user).
 - No analytics, ads or third-party scripts touch health data. Google Fonts is the only third-party request, and it carries no user data.
 
+## Scanning a bottle
+
+- Photos are read on the phone (barcode: ZXing; label text: Tesseract). They are never uploaded.
+- The phone looks up the barcode number or drug name directly at the FDA's public database (api.fda.gov). Our server never sees the lookup. The FDA sees the phone's IP address and the search, as with any website.
+- The scanning libraries and the OCR language file are self-hosted in `public/vendor`, so no third-party CDN is contacted.
+- The label text is saved inside the encrypted data, so warnings show offline. About once a month the phone re-checks saved labels with the FDA (by label ID only) and notes when one has changed.
+- Label text is shortened and is not medical advice; the screen says so and links to DailyMed for the full label.
+
 ## Planned: private reminders
 
 Push notifications will carry only a random dose ID. The service worker looks the ID up in the on-device data (IndexedDB) and builds the notification text locally. The server knows only that some account has reminders at certain times.

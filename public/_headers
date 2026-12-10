@@ -12,3 +12,5 @@
   Cache-Control: no-cache
 /garden.js
   Cache-Control: no-cache
+/scan.js
+  Cache-Control: no-cache

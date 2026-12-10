@@ -169,19 +169,21 @@ function takeToggle(k) {
 
 // ---- Meds ----
 function renderMeds() {
-  $('#meds').innerHTML = S.meds.map(m => `<div class="med"><div><b>${esc(m.name)} ${esc(m.dose)}</b><p class="muted">${m.w.map(w => fmt(toM(w.s)) + (m.vary ? '–' + fmt(toM(w.e)) : '')).join(', ')} · ${m.vary ? 'varies daily' : 'same time daily'}${m.note ? ' · ' + esc(m.note) : ''}</p></div><button class="btn ghost small" data-e="${esc(m.id)}">Edit</button></div>`).join('')
+  $('#meds').innerHTML = S.meds.map(m => `<div class="med"><div><b>${esc(m.name)} ${esc(m.dose)}</b><p class="muted">${m.w.map(w => fmt(toM(w.s)) + (m.vary ? '–' + fmt(toM(w.e)) : '')).join(', ')} · ${m.vary ? 'varies daily' : 'same time daily'}${m.note ? ' · ' + esc(m.note) : ''}</p></div><span class="medb"><button class="btn ghost small" data-info="${esc(m.id)}" aria-label="About ${esc(m.name)}">${m.label && m.label.sections.some(s => s[0] === 'Boxed warning') ? '⚠︎ ' : ''}About</button><button class="btn ghost small" data-e="${esc(m.id)}">Edit</button></span></div>`).join('')
     || '<div class="empty" style="margin-top:0"><h3>No meds yet</h3><p class="muted" style="margin:0">Tap Add a med to set up your first one.</p></div>';
 }
-let editing = null;
-function openForm(id) {
+let editing = null, formLabel = null;
+function openForm(id, prefill) {
   editing = id;
-  const m = S.meds.find(x => x.id === id) || { name: '', dose: '', note: '', vary: true, w: [{ s: '08:00', e: '10:00' }] };
+  const m = S.meds.find(x => x.id === id) || Object.assign({ name: '', dose: '', note: '', vary: true, w: [{ s: '08:00', e: '10:00' }] }, prefill || {});
+  formLabel = prefill && prefill.label ? prefill.label : null;
   const f = $('#form'); f.hidden = false;
   const rows = (n, vary) => Array.from({ length: n }, (_, i) => {
     const w = m.w[i] || { s: ['08:00', '13:00', '20:00'][i], e: ['10:00', '15:00', '22:00'][i] };
     return `<div class="row"><div><label for="ws${i}">Dose ${i + 1} ${vary ? 'earliest' : 'time'}</label><input type="time" id="ws${i}" value="${esc(w.s)}"></div>${vary ? `<div><label for="we${i}">Latest</label><input type="time" id="we${i}" value="${esc(w.e)}"></div>` : ''}</div>`;
   }).join('');
   f.innerHTML = `<h3>${S.meds.some(x => x.id === id) ? 'Edit med' : 'New med'}</h3>
+  ${formLabel ? '<p class="attached">FDA label info found. It will be saved with this med (tap About after saving).</p>' : ''}
   <label for="fn">Name</label><input id="fn" value="${esc(m.name)}" autocomplete="off" required>
   <div class="row"><div><label for="fd">Dose</label><input id="fd" value="${esc(m.dose)}" placeholder="50 mg" autocomplete="off"></div><div><label for="fx">Note</label><input id="fx" value="${esc(m.note)}" placeholder="With food" autocomplete="off"></div></div>
   <label for="fv">Reminder time</label><select id="fv"><option value="1">Vary it within a window (keeps it fresh)</option><option value="0">Same time every day</option></select>
@@ -212,6 +214,8 @@ $('#form').addEventListener('submit', e => {
   }
   const old = S.meds.find(x => x.id === editing);
   const m = { id: editing || 'm' + Date.now().toString(36), name: $('#fn').value.trim() || 'Medication', dose: $('#fd').value.trim(), note: $('#fx').value.trim(), vary, w, added: old ? old.added : today() };
+  const label = formLabel || (old && old.label);
+  if (label) m.label = label;
   const i = S.meds.findIndex(x => x.id === m.id);
   if (i >= 0) S.meds[i] = m; else S.meds.push(m);
   S.medsAt = Date.now();
@@ -259,7 +263,8 @@ function toast(msg) {
   el.textContent = msg; el.hidden = false; clearTimeout(toastT); toastT = setTimeout(() => { el.hidden = true; }, 2200);
 }
 $('#plan').addEventListener('click', e => { const b = e.target.closest('[data-k]'); if (b) takeToggle(b.dataset.k); });
-$('#meds').addEventListener('click', e => { const b = e.target.closest('[data-e]'); if (b) openForm(b.dataset.e); });
+$('#meds').addEventListener('click', e => { const b = e.target.closest('[data-e]'), i = e.target.closest('[data-info]'); if (b) openForm(b.dataset.e); if (i && window.DDScan) DDScan.about(i.dataset.info); });
+$('#scanbtn').onclick = () => window.DDScan && DDScan.open();
 $('#add').onclick = () => openForm(null);
 
 function route() {
@@ -290,6 +295,8 @@ window.DD = {
   doneToday: () => isDone(today()),
   show: v => { location.hash = '#' + v; },
   update(fn) { fn(S); save(); },
+  openMedForm(prefill) { if (location.hash !== '#meds') location.hash = '#meds'; setTimeout(() => openForm(null, prefill), 60); },
+  setLabel(id, label) { const m = S.meds.find(x => x.id === id); if (!m) return; m.label = label; S.medsAt = Date.now(); save(); if (curView() === 'meds') renderMeds(); },
 };
 
 (async () => {

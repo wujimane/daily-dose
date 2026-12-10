@@ -11,7 +11,7 @@ import {
 const RP_NAME = 'Daily Dose';
 const SESSION_DAYS = 90;
 const CONSENT_VERSION = '2026-12-beta';
-const MAX_BLOB = 512 * 1024;
+const MAX_BLOB = 1536 * 1024; // room for saved FDA label text on each med
 const CODE_MINUTES = 10;
 const PAIR_MINUTES = 10;
 
