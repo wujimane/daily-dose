@@ -146,7 +146,7 @@ function settleSupply() {
 }
 function refilled(id) {
   const m = S.meds.find(x => x.id === id), c = m && supplyOf(m); if (!c) return;
-  if (!c.qty) { openForm(id); setTimeout(() => $('#fq')?.focus(), 80); return; }
+  if (!c.qty) { if (location.hash !== '#meds') location.hash = '#meds'; setTimeout(() => { openForm(id); setTimeout(() => $('#fq')?.focus(), 80); }, 60); return; }
   m.supply = Object.assign({}, m.supply, { n: c.left + c.qty, at: countFrom(), refills: c.refills == null ? null : Math.max(0, c.refills - 1) });
   S.medsAt = Date.now(); save(); render();
   toast(`Added ${c.qty}. ${m.supply.refills == null ? '' : m.supply.refills === 1 ? '1 refill left.' : m.supply.refills + ' refills left.'}`.trim());

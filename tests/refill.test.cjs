@@ -46,7 +46,16 @@ const SHOTS = process.env.SHOTS || require('os').tmpdir();
   ok(/40 left · about 20 days · 1 refill/.test(await p.textContent('.med')), 'fill added, one refill used');
   await p.screenshot({ path: SHOTS + '/r3-meds.png' });
 
-  // old doses fold into the count before the log forgets them
+  // no pills-per-fill known: "Update count" opens the form on Meds, usable from Today
+  await p.evaluate(() => DD.update(S => { S.meds[0].supply = { n: 3, at: Date.now(), per: 1, refills: null, qty: null }; }));
+  await p.goto(BASE + '/#today'); await p.waitForTimeout(400);
+  ok(/Update count/.test(await p.textContent('.refill [data-refill]')), 'Today shows Update count');
+  await p.click('[data-refill]'); await p.waitForTimeout(500);
+  const shown = await p.evaluate(() => { const f = document.querySelector('#form'), r = f.getBoundingClientRect(); return location.hash === '#meds' && !f.hidden && r.width > 0 && r.height > 0 && document.activeElement?.id === 'fq'; });
+  ok(shown, 'Update count opens the visible edit form with the count field focused');
+  await p.fill('#fq', '30'); await p.click('#form .barbtn.save'); await p.waitForTimeout(300);
+  ok(/30 left/.test(await p.textContent('.med')) && !(await p.evaluate(() => document.body.classList.contains('noscroll'))), 'saving the count works and the page scrolls again');
+
   const settled = await p.evaluate(() => {
     DD.update(S => { const m = S.meds[0], k = (d => d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0'))(new Date(Date.now() - 85 * 864e5));
       m.supply = { n: 100, at: Date.now() - 86 * 864e5, per: 1 }; S.log[k] = { [m.id + '-0']: 480, [m.id + '-1']: 1200 }; S.lastEval = k; });
