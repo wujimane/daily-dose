@@ -104,6 +104,31 @@ const fs = require('fs');
     ok(rr.length && /fluoxetine/i.test(rr[0]), `held still: reads on its own, ${((Date.now() - t1) / 1000).toFixed(1)}s after holding still`);
     await p.fill('#sc-q', q0); await p.click('[data-sc=search]'); await done(); r = await rows();
   }
+  { // real pharmacy layouts (made-up patient): drug name on a gray band, strength on the next line,
+    // a name split with a hyphen, and a name cut off at the edge of a curved bottle
+    const q0 = await p.inputValue('#sc-q');
+    const band = async (file, lines, cut = 0) => {
+      const d = await p.evaluate(([lines, cut]) => { const c = document.createElement('canvas'); c.width = 1000; c.height = 140 + lines.length * 80; const y = c.getContext('2d');
+        y.fillStyle = '#fff'; y.fillRect(0, 0, c.width, c.height);
+        lines.forEach((l, i) => { const big = l.startsWith('!'); const t = big ? l.slice(1) : l; const top = 40 + i * 80;
+          if (big) { y.fillStyle = '#b9b9b9'; y.fillRect(30, top - 8, 940, 84); }
+          y.fillStyle = '#1a1a1a'; y.font = (big ? 'bold 64px' : '40px') + ' Arial'; y.fillText(t, 40 - (big && i === lines.findIndex(x => x.startsWith('!')) ? cut : 0), top + 58); });
+        return c.toDataURL(); }, [lines, cut]);
+      fs.writeFileSync(SP + file, Buffer.from(d.split(',')[1], 'base64'));
+    };
+    const cases = [
+      ['nap.png', ['Jane', 'Smith', '12 Elm St Apt 4, Springfield', '!NAPROXEN', '!500 MG TABLET', 'Common brand(s): Aleve, Anaprox', 'Take 1 tablet by mouth 2 times daily'], 0, /naproxen/i, '500 mg'],
+      ['cyc.png', ['Jane', 'Smith', '12 Elm St Apt 4, Springfield', '!CYCLOBENZAPRI-', '!NE 5 MG', '!TABLET', 'Common brand(s): Flexeril', 'Please see attached for directions'], 0, /cyclobenzaprine/i, '5 mg'],
+      ['cut.png', ['Jane', 'Smith', '12 Elm St Apt 4, Springfield', '!NAPROXEN', '!500 MG TABLET', 'Take 1 tablet by mouth 2 times daily'], 60, /naproxen/i, '500 mg'],
+    ];
+    for (const [file, lines, cut, want, dose] of cases) {
+      await band(file, lines, cut); await setCam(file);
+      await p.click('[data-sc=close]').catch(() => {}); await p.click('#scanbtn'); await p.waitForSelector('#sc-cam:not([hidden])');
+      await done(); const rr = await rows();
+      ok(rr.length && want.test(rr[0]) && rr[0].includes(dose) && (file !== 'nap.png' || /^Naproxen 500 mg Tablet/.test(rr[0])), `pharmacy layout ${file}${cut ? ' (first letters cut off)' : ''}: ${rr[0] || 'nothing'}`);
+    }
+    await p.fill('#sc-q', q0); await p.click('[data-sc=search]'); await done(); r = await rows();
+  }
   // search button gives the same top result
   const first = r[0];
   await p.click('[data-sc=search]'); await done();
