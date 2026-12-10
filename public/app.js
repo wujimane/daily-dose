@@ -5,7 +5,7 @@ const KEY = 'dailydose.v1';
 const MILES = [3, 7, 14, 30, 60, 100, 365];
 const STAGES = [[0,'Seed'],[1,'Sprout'],[3,'Seedling'],[7,'Young plant'],[14,'Leafy'],[30,'Budding'],[60,'Blooming'],[100,'Full bloom']];
 const MSGS = ['Quick one: {n}. Ten seconds, then back to it.','Your plant is thirsty. {n}?','Before you forget: {n}.','Day {d} of your streak is waiting on {n}.','{n} time. Tap Taken when it\'s done.','Small win available: {n}.'];
-const FRESH = () => ({ v: 1, meds: [], log: {}, streak: 0, best: 0, freezes: 0, hist: [], lastEval: null, follow: 30, celebrated: '' });
+const FRESH = () => ({ v: 1, meds: [], medsAt: 0, log: {}, streak: 0, best: 0, freezes: 0, hist: [], lastEval: null, follow: 30, celebrated: '' });
 
 const $ = s => document.querySelector(s);
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -18,13 +18,23 @@ const today = () => dkey(new Date());
 const nowM = () => { const d = new Date(); return d.getHours() * 60 + d.getMinutes(); };
 const hash = s => { let h = 2166136261; for (const c of s) h = Math.imul(h ^ c.charCodeAt(0), 16777619); return ((h >>> 0) % 10000) / 10000; };
 
-let S;
-function load() {
-  try { S = JSON.parse(localStorage.getItem(KEY)); } catch (e) { S = null; }
-  if (!S || !Array.isArray(S.meds)) S = FRESH();
-  S = Object.assign(FRESH(), S);
+let S, useIDB = true;
+// Data lives in IndexedDB (readable by the service worker later). Older versions used localStorage: migrate once.
+async function load() {
+  let data = null;
+  try { data = await DDStore.get('state'); } catch (e) { useIDB = false; }
+  if (!data) {
+    try { data = JSON.parse(localStorage.getItem(KEY)); } catch (e) { data = null; }
+    if (data && useIDB) { try { await DDStore.set('state', data); localStorage.removeItem(KEY); } catch (e) { useIDB = false; } }
+  }
+  S = Object.assign(FRESH(), data && Array.isArray(data.meds) ? data : {});
 }
-function save() { try { localStorage.setItem(KEY, JSON.stringify(S)); } catch (e) { toast('Could not save on this device.'); } }
+function persist() {
+  const snap = JSON.parse(JSON.stringify(S));
+  const fallback = () => { try { localStorage.setItem(KEY, JSON.stringify(snap)); } catch (e) { toast('Could not save on this device.'); } };
+  if (useIDB) DDStore.set('state', snap).catch(() => { useIDB = false; fallback(); }); else fallback();
+}
+function save() { persist(); if (window.DDSync) window.DDSync.changed(); }
 
 // ---- schedule ----
 function dosesFor(k) {
@@ -156,7 +166,7 @@ function openForm(id) {
   $('#fcancel').onclick = () => { f.hidden = true; };
   if ($('#fdel')) $('#fdel').onclick = () => {
     const b = $('#fdel');
-    if (b.dataset.sure) { S.meds = S.meds.filter(x => x.id !== id); f.hidden = true; save(); renderMeds(); toast('Med deleted.'); }
+    if (b.dataset.sure) { S.meds = S.meds.filter(x => x.id !== id); S.medsAt = Date.now(); f.hidden = true; save(); renderMeds(); toast('Med deleted.'); }
     else { b.dataset.sure = '1'; b.textContent = 'Tap again to delete'; }
   };
   f.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
@@ -175,11 +185,13 @@ $('#form').addEventListener('submit', e => {
   const m = { id: editing || 'm' + Date.now().toString(36), name: $('#fn').value.trim() || 'Medication', dose: $('#fd').value.trim(), note: $('#fx').value.trim(), vary, w, added: old ? old.added : today() };
   const i = S.meds.findIndex(x => x.id === m.id);
   if (i >= 0) S.meds[i] = m; else S.meds.push(m);
+  S.medsAt = Date.now();
   $('#form').hidden = true; save(); renderMeds(); toast('Saved.');
 });
 
 // ---- Settings ----
 function renderSettings() {
+  if (window.DDSync) window.DDSync.render();
   $('#follow').value = String(S.follow);
   $('#ver').textContent = 'v' + VERSION;
   const standalone = window.matchMedia('(display-mode: standalone)').matches || navigator.standalone;
@@ -196,14 +208,14 @@ $('#import').onchange = async e => {
   try {
     const data = JSON.parse(await file.text());
     if (!data || !Array.isArray(data.meds) || typeof data.log !== 'object') throw new Error('bad');
-    S = Object.assign(FRESH(), data); rollover(); save(); route(); toast('Backup restored.');
+    S = Object.assign(FRESH(), data); S.medsAt = Date.now(); rollover(); save(); route(); toast('Backup restored.');
   } catch (err) { toast('That file isn\'t a Daily Dose backup.'); }
   e.target.value = '';
 };
 $('#wipe').onclick = e => {
   const b = e.currentTarget;
-  if (b.dataset.sure) { S = FRESH(); rollover(); save(); delete b.dataset.sure; b.textContent = 'Erase everything'; route(); toast('Everything erased.'); }
-  else { b.dataset.sure = '1'; b.textContent = 'Tap again to erase all'; setTimeout(() => { delete b.dataset.sure; b.textContent = 'Erase everything'; }, 5000); }
+  if (b.dataset.sure) { S = FRESH(); S.medsAt = Date.now(); rollover(); save(); delete b.dataset.sure; b.textContent = 'Erase all meds and history'; route(); toast('Everything erased.'); }
+  else { b.dataset.sure = '1'; b.textContent = 'Tap again to erase all'; setTimeout(() => { delete b.dataset.sure; b.textContent = 'Erase all meds and history'; }, 5000); }
 };
 
 // ---- shared ----
@@ -225,18 +237,30 @@ function route() {
   const v = ['today', 'meds', 'settings'].includes(location.hash.slice(1)) ? location.hash.slice(1) : 'today';
   for (const s of document.querySelectorAll('.view')) s.hidden = s.id !== 'v-' + v;
   for (const a of document.querySelectorAll('.tab')) { if (a.dataset.v === v) a.setAttribute('aria-current', 'page'); else a.removeAttribute('aria-current'); }
-  if (v === 'today') renderToday(); else if (v === 'meds') renderMeds(); else renderSettings();
+  render(v);
   window.scrollTo(0, 0);
 }
+const curView = () => ['today', 'meds', 'settings'].find(v => !$('#v-' + v).hidden) || 'today';
+function render(v = curView()) { if (v === 'today') renderToday(); else if (v === 'meds') renderMeds(); else renderSettings(); }
 window.addEventListener('hashchange', route);
 
 // Re-check when the app comes back to the front (it may be a new day).
 let lastDay = today();
-function refresh() { if (today() !== lastDay) { lastDay = today(); rollover(); save(); } if (!$('#v-today').hidden) renderToday(); }
+function refresh() { if (!S) return; if (today() !== lastDay) { lastDay = today(); rollover(); save(); } if (!$('#v-today').hidden) renderToday(); }
 document.addEventListener('visibilitychange', () => { if (!document.hidden) refresh(); });
 setInterval(refresh, 60000);
 
-load(); rollover(); save(); route();
+// Used by account.js for sync.
+window.DD = {
+  get: () => JSON.parse(JSON.stringify(S)),
+  replace(next) { S = Object.assign(FRESH(), next); rollover(); persist(); render(); },
+  toast: m => toast(m),
+};
+
+(async () => {
+  await load(); rollover(); persist(); route();
+  window.DD_READY = true; document.dispatchEvent(new Event('dd-ready'));
+})();
 if (navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(() => {});
 if ('serviceWorker' in navigator && location.protocol !== 'file:') navigator.serviceWorker.register('sw.js').catch(() => {});
 }

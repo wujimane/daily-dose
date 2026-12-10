@@ -59,6 +59,7 @@
   <h1>Settings</h1>
   <div class="two" style="margin-top:16px">
     <div>
+      <div class="panel" id="acct"></div>
       <div class="panel">
         <h3>Calendar sync</h3>
         <p class="muted" style="margin:0 0 6px">Coming in a later version. Once connected, reminders can land before or after your meetings and appointments.</p>
@@ -80,12 +81,12 @@
       </div>
       <div class="panel">
         <h3>Your data</h3>
-        <p class="muted" style="margin:0">Everything is stored on this device only. Save a backup before you switch phones or clear Safari's data.</p>
+        <p class="muted" style="margin:0">Your data is stored on this phone, and synced encrypted if you have an account. A backup file is a plain, unencrypted copy: keep it somewhere private.</p>
         <div class="acts">
           <button class="btn ghost" id="export">Save backup</button>
           <label class="btn ghost" style="margin:0;display:inline-flex;align-items:center;font-size:16px" for="import">Restore backup</label>
           <input type="file" id="import" accept="application/json,.json" hidden>
-          <button class="btn danger" id="wipe">Erase everything</button>
+          <button class="btn danger" id="wipe">Erase all meds and history</button>
         </div>
       </div>
       <p class="muted" style="font-size:13px;margin-top:14px">Daily Dose <span id="ver"></span>. Not medical advice. Follow your prescriber's instructions.</p>
@@ -101,6 +102,8 @@
 
 <div id="cel" role="dialog" aria-modal="true" aria-labelledby="celT"><div class="box"><div class="big" id="celN"></div><h2 id="celT"></h2><p class="muted" id="celP"></p><button class="btn" id="celX">Keep going</button></div></div>
 
+<script src="store.js"></script>
 <script src="app.js"></script>
+<script src="account.js"></script>
 </body>
 </html>

@@ -2,19 +2,21 @@
 
 A medication tracker you install to your phone's Home Screen. Daily streaks, streak freezes, milestone badges and a plant that grows as you stay consistent. Reminder times can vary within a window each day.
 
-Plain HTML, CSS and JavaScript. No build step. Data is stored on the device (localStorage); use Settings → Save backup to keep a copy.
+Plain HTML, CSS and JavaScript in `public/`, plus a small Cloudflare Worker API in `src/worker.js` with a D1 database. Accounts use passkeys (Face ID), and data is end-to-end encrypted before it syncs. See [docs/privacy-and-security.md](docs/privacy-and-security.md).
 
 ## Deploy (Cloudflare Workers)
 
-The app lives in `public/`. `wrangler.jsonc` serves it as static assets. Connected in Cloudflare with build command empty and deploy command `npx wrangler deploy`; every push to `main` redeploys.
+The app lives in `public/`. `wrangler.jsonc` serves it as static assets, routes `/api/*` to the Worker, and binds the `daily-dose` D1 database (created automatically on first deploy; tables are created by the Worker on first request). Connected in Cloudflare with build command empty and deploy command `npx wrangler deploy`; every push to `main` redeploys.
 
 ## Run locally
 
 ```bash
-python3 -m http.server 8080 -d public
+npm install
+npx wrangler dev
 ```
 
 ## Later
 
 - Push notifications (needs a small Cloudflare Worker to send them).
+- Email backup for account recovery.
 - Calendar sync (Google, Apple, Outlook) so reminders land before or after meetings.
