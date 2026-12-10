@@ -314,5 +314,19 @@ window.DD = {
   setTimeout(() => document.body.classList.remove('booting'), 4000); // safety net if account.js fails
 })();
 if (navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(() => {});
-if ('serviceWorker' in navigator && location.protocol !== 'file:') navigator.serviceWorker.register('sw.js').catch(() => {});
+if ('serviceWorker' in navigator && location.protocol !== 'file:') {
+  const hadSW = !!navigator.serviceWorker.controller;
+  navigator.serviceWorker.register('sw.js', { updateViaCache: 'none' }).then(reg => {
+    // Home Screen apps stay open for days: look for an update each time the app comes back to the front.
+    document.addEventListener('visibilitychange', () => { if (!document.hidden) reg.update().catch(() => {}); });
+  }).catch(() => {});
+  // A new version took over: reload into it, unless you're in the middle of something.
+  let reloaded = false;
+  navigator.serviceWorker.addEventListener('controllerchange', () => {
+    if (!hadSW || reloaded) return;
+    const busy = () => document.querySelector('#rep:not([hidden]), #form:not([hidden]), .dlg') || document.body.classList.contains('typing');
+    const go = () => { if (!reloaded && !busy()) { reloaded = true; location.reload(); } };
+    go(); if (!reloaded) document.addEventListener('visibilitychange', () => { if (document.hidden) go(); });
+  });
+}
 }
