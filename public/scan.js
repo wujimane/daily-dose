@@ -244,6 +244,13 @@ async function byNames(words, text = '') {
   let out = [...groups.values()];
   // a label whose form couldn't be told joins a same-drug row that has one
   out = out.filter(r => r.form || !out.some(x => x !== r && x.form && x.name === r.name && x.brand === r.brand));
+  // A brand name can cover different drugs ("Tylenol Precise" is a lidocaine cream). Keep the rows that share the
+  // main ingredient most of the results have; combination products that include it stay.
+  const ingr = r => new Set((r.label?.subs?.length ? r.label.subs : plain(r.generic || r.name).split(/,| and /)).map(x => plain(x)).filter(Boolean));
+  const sets = out.map(ingr), count = new Map();
+  sets.forEach(st => st.forEach(x => count.set(x, (count.get(x) || 0) + 1)));
+  const [main, n] = [...count].sort((a, b) => b[1] - a[1])[0] || [];
+  if (main && n >= 2 && n >= out.length / 2) out = out.filter((r, i) => sets[i].has(main) || !sets[i].size);
   return out.sort((a, b) => a.score - b.score).slice(0, 6);
 }
 

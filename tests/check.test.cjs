@@ -53,6 +53,8 @@ const SHOTS = process.env.SHOTS || require('os').tmpdir();
   // Tylenol: nothing for these two
   await p.click('.acts [data-sc=check]');
   await p.fill('#sc-q', 'tylenol'); await p.click('[data-sc=search]'); await done();
+  const tyRows = await p.$$eval('#sc-res .sc-r', e => e.map(x => x.innerText.replace(/\s+/g, ' ')));
+  ok(tyRows.length && !tyRows.some(r => /lidocaine/i.test(r)) && !/infant|child/i.test(tyRows[0]), 'tylenol: only acetaminophen products, adult first: ' + tyRows[0]);
   await p.click('#sc-res [data-sc=pick] >> nth=0');
   await p.waitForSelector('.ck', { timeout: 30000 });
   const ty = await p.$$eval('.ck', e => e.map(x => x.innerText.replace(/\s+/g, ' ')));
