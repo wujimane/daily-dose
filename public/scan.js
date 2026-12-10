@@ -51,43 +51,70 @@ const fmtEff = v => /^\d{8}$/.test(v || '') ? `${v.slice(0, 4)}-${v.slice(4, 6)}
 const strengthOf = p => (p.active_ingredients || []).map(a => String(a.strength || '').replace(/\/1$|\/1 /g, ' ').replace(/\s+/g, ' ').trim().toLowerCase()).filter(Boolean).join(' / ');
 
 // ---- barcode → NDC ----
-function ndcFrom(text) {
+function ndcFrom(text, fromBarcode = true) {
   const raw = String(text || ''), d = raw.replace(/\D/g, '');
   const gs1 = /(?:^|\D|\x1d)01(\d{14})/.exec(raw) || (d.length >= 16 && d.startsWith('01') ? [0, d.slice(2, 16)] : null);
   if (gs1 && gs1[1].startsWith('003')) return gs1[1].slice(3, 13);
   if (d.length === 14 && d.startsWith('003')) return d.slice(3, 13);
   if (d.length === 12 && d[0] === '3') return d.slice(1, 11);
   if (d.length === 13 && d.startsWith('03')) return d.slice(2, 12);
-  if (d.length === 10 || d.length === 11) return d;
+  if (!fromBarcode && (d.length === 10 || d.length === 11)) return d;
   return null;
+}
+// "NDC 50090-1234-0" printed on a pharmacy label → product NDCs to try, exact first
+function ndcInText(text) {
+  const m = /\bN\s?D\s?C\W{0,4}(\d{4,5})\s?-\s?(\d{3,4})\s?-\s?(\d{1,2})\b/i.exec(text);
+  if (m) { const exact = m[1] + '-' + m[2]; return [exact, ...productNdcs((m[1] + m[2] + m[3]).padEnd(10, '0').slice(0, 11)).filter(x => x !== exact)]; }
+  const n = /\bN\s?D\s?C\W{0,4}(\d{10,11})\b/i.exec(text);
+  return n ? productNdcs(n[1]) : null;
 }
 function productNdcs(ndc) {
   if (ndc.length === 11) return [ndc.slice(0, 5) + '-' + ndc.slice(5, 9), ndc.slice(1, 5) + '-' + ndc.slice(5, 9), ndc.slice(0, 5) + '-' + ndc.slice(6, 9)];
   return [ndc.slice(0, 4) + '-' + ndc.slice(4, 8), ndc.slice(0, 5) + '-' + ndc.slice(5, 8), ndc.slice(0, 5) + '-' + ndc.slice(5, 9)];
 }
-async function byNdc(ndc) {
-  const found = await fda(`/ndc.json?search=${q(productNdcs(ndc).map(c => `product_ndc:"${c}"`).join(' OR '))}&limit=5`);
+async function byNdc(ndc, list = productNdcs(ndc)) {
+  const found = await fda(`/ndc.json?search=${q(list.map(c => `product_ndc:"${c}"`).join(' OR '))}&limit=5`);
   return Promise.all(found.filter(p => !/BULK/i.test(p.product_type || '')).map(async p => {
     const lab = (await fda(`/label.json?search=${q(`openfda.product_ndc:"${p.product_ndc}"`)}&limit=1`).catch(() => []))[0];
-    return { name: title(p.brand_name || p.generic_name), generic: title(p.generic_name), dose: strengthOf(p), form: title(p.dosage_form), maker: p.labeler_name || '', label: lab ? labelFrom(lab) : null };
-  }));
+    return { name: title(p.brand_name || p.generic_name), generic: title(p.generic_name), dose: strengthOf(p), form: formName(p.dosage_form), label: lab ? labelFrom(lab) : null };
+  })).then(rows => rows.filter((r, i) => rows.findIndex(x => x.name === r.name && x.dose === r.dose && x.form === r.form) === i));
 }
 
 // ---- name → label ----
+const SALTS = /\b(hydrochloride|hcl|hydrobromide|sodium|potassium|calcium|magnesium|sulfate|tartrate|succinate|maleate|besylate|mesylate|citrate|acetate|phosphate|bromide|fumarate|monohydrate|dihydrate|anhydrous)\b/gi;
+const SALT1 = new RegExp(SALTS.source, 'i');
+const plain = s => String(s || '').replace(SALTS, '').replace(/\s+/g, ' ').trim().toLowerCase();
+const formName = f => title(String(f || '').replace(/,?\s*(film coated|coated)\b/i, '').trim());
+const FORMS = [[/oral (solution|suspension)|\bsolution\b|\bsyrup\b|\belixir\b/i, 'Liquid'], [/delayed[- ]release capsule/i, 'Delayed-release capsule'], [/extended[- ]release tablet/i, 'Extended-release tablet'], [/extended[- ]release capsule/i, 'Extended-release capsule'], [/delayed[- ]release tablet/i, 'Delayed-release tablet'], [/\bcapsules?\b/i, 'Capsule'], [/\btablets?\b/i, 'Tablet'], [/\binjection\b/i, 'Injection'], [/\bpatch\b/i, 'Patch'], [/\bcream\b/i, 'Cream'], [/\binhal/i, 'Inhaler']];
+function formOf(r) {
+  const t = [r.package_label_principal_display_panel, r.dosage_forms_and_strengths, r.spl_product_data_elements, r.description].map(x => (Array.isArray(x) ? x.join(' ') : x || '').slice(0, 600)).join(' ');
+  return (FORMS.find(([re]) => re.test(t)) || [0, ''])[1];
+}
 async function byNames(words, text = '') {
   const uniq = [...new Set(words.map(w => w.toLowerCase().replace(/[^a-z0-9 -]/g, '').trim()).filter(w => w.length >= 3))].slice(0, 10);
   if (!uniq.length) return [];
   const query = uniq.map(w => `openfda.brand_name:"${w}" OR openfda.generic_name:"${w}"`).join(' OR ');
   const res = await fda(`/label.json?search=${q(`(${query}) AND _exists_:openfda.product_type`)}&limit=25`);
-  const seen = new Set(), out = [], low = text.toLowerCase();
+  // Many companies repackage the same generic under the same FDA label text, so show one row per drug and form
+  // (keeping the newest label), not one per company.
+  const groups = new Map(), low = text.toLowerCase();
   for (const r of res) {
     const o = r.openfda || {};
     if (/BULK/i.test(o.product_type?.[0] || '')) continue;
-    const name = title(o.brand_name?.[0] || o.generic_name?.[0]), key = (name + '|' + (o.generic_name?.[0] || '')).toLowerCase();
-    if (!name || seen.has(key)) continue; seen.add(key);
-    const hit = uniq.findIndex(w => (o.brand_name?.[0] || '').toLowerCase().includes(w) || (o.generic_name?.[0] || '').toLowerCase().includes(w));
-    out.push({ name, generic: title(o.generic_name?.[0]), dose: '', form: title(o.dosage_form?.[0] || ''), maker: o.manufacturer_name?.[0] || '', label: labelFrom(r), score: (hit < 0 ? 99 : hit) - (low && low.includes(name.toLowerCase()) ? 50 : 0) + (/,| and /i.test(o.generic_name?.[0] || '') ? 0.5 : 0) });
+    const gen = plain(o.generic_name?.[0]), brand = plain(o.brand_name?.[0]);
+    if (!gen && !brand) continue;
+    const isBrand = brand && gen && !brand.includes(gen) && !gen.includes(brand);
+    const form = formOf(r), key = (isBrand ? 'b:' + brand : 'g:' + gen) + '|' + form;
+    const hit = uniq.findIndex(w => brand.includes(w) || gen.includes(w));
+    const name = title(isBrand ? brand : gen);
+    const row = { name, generic: isBrand ? title(gen) : '', brand: isBrand, dose: '', form, eff: r.effective_time || '', label: labelFrom(r),
+      score: (hit < 0 ? 99 : hit) - (low && low.includes(name.toLowerCase()) ? 50 : 0) + (/,| and /i.test(gen) ? 0.5 : 0) + (isBrand ? 0.2 : 0) + (form ? 0 : 0.1) };
+    const had = groups.get(key);
+    if (!had || row.eff > had.eff) groups.set(key, row);
   }
+  let out = [...groups.values()];
+  // a label whose form couldn't be told joins a same-drug row that has one
+  out = out.filter(r => r.form || !out.some(x => x !== r && x.form && x.name === r.name && x.brand === r.brand));
   return out.sort((a, b) => a.score - b.score).slice(0, 6);
 }
 
@@ -134,59 +161,148 @@ const STOP = new Set('take tablet tablets capsule capsules daily mouth once twic
 function nameWords(text) {
   return (text.match(/[A-Za-z][A-Za-z-]{3,}/g) || []).map(w => w.toLowerCase()).filter(w => !STOP.has(w));
 }
-const strengthIn = text => (/(\d+(?:\.\d+)?)\s?(mg|mcg|g|ml|iu|units?)\b/i.exec(text) || [])[0]?.replace(/\s+/, ' ').toLowerCase() || '';
+function drugName(text) {
+  for (const line of String(text).split(/\n/)) {
+    const m = /(\d+(?:\.\d+)?)\s?(mg|mcg|ml|iu)\b/i.exec(line);
+    if (!m) continue;
+    const words = (line.slice(0, m.index).match(/[A-Za-z][A-Za-z-]{2,}/g) || []).filter(w => !STOP.has(w.toLowerCase()) && !SALT1.test(w));
+    if (words.length) return words.slice(-3).join(' ');
+  }
+  return '';
+}
+const strengthIn = text => (/(\d+(?:\.\d+)?)\s?(mg|mcg|g|ml|iu|units?)\b/i.exec(text) || [])[0]?.replace(/\s*([a-z]+)$/i, ' $1').toLowerCase() || '';
 
 // ---- sheet UI ----
-let state = { busy: false, status: '', results: [], err: '', attachTo: null };
+let state = { busy: false, status: '', results: [], err: '', hint: '', attachTo: null };
 function sheet(html) {
   const el = $('#rep');
   el.innerHTML = `<div class="sheet scan" role="dialog" aria-modal="true" aria-labelledby="sc-t">${html}</div>`;
   el.hidden = false; document.body.classList.add('noscroll'); el.scrollTop = 0;
 }
-function close() { const el = $('#rep'); el.hidden = true; el.innerHTML = ''; document.body.classList.remove('noscroll'); state.attachTo = null; }
+function close() { stopCam(); const el = $('#rep'); el.hidden = true; el.innerHTML = ''; document.body.classList.remove('noscroll'); state.attachTo = null; }
 function results() {
   if (state.busy) return `<p class="sc-status" role="status"><span class="spin"></span>${esc(state.status)}</p>`;
   if (state.err) return `<p class="sc-status" role="status">${esc(state.err)}</p>`;
   if (!state.results.length) return '';
-  return `<h3>${state.results.length === 1 ? 'Is this it?' : 'Which one is it?'}</h3>` + state.results.map((r, i) => `<div class="sc-r"><div><b>${esc(r.name)}${r.dose ? ' ' + esc(r.dose) : ''}</b><span>${esc([r.generic !== r.name ? r.generic : '', r.form, r.maker].filter(Boolean).join(' · '))}</span>${r.label ? '' : '<span>No label information found</span>'}</div><button class="btn small" data-sc="pick" data-i="${i}">${state.attachTo ? 'Use this label' : 'Use this'}</button></div>`).join('');
+  return `<h3>${state.results.length === 1 ? 'Is this it?' : 'Which one is it?'}</h3>` + state.results.map((r, i) => `<div class="sc-r"><div><b>${esc(r.name)}${r.dose ? ' ' + esc(r.dose) : ''}</b><span>${esc([r.brand ? 'Brand name' + (r.generic ? ' for ' + r.generic.toLowerCase() : '') : '', r.form].filter(Boolean).join(' · '))}</span>${r.label ? '' : '<span>No label information found</span>'}</div><button class="btn small" data-sc="pick" data-i="${i}">${state.attachTo ? 'Use this label' : 'Use this'}</button></div>`).join('');
 }
-function renderScan() {
+function renderScan(query = '') {
   const m = state.attachTo && DD.get().meds.find(x => x.id === state.attachTo);
   sheet(`<p class="rep-k">${m ? esc(m.name) : 'Add a med'}</p><h2 id="sc-t">${m ? 'Find its label' : 'Scan a medication'}</h2>
-  <p class="muted">Take a photo of the barcode on the box or bottle. No barcode? Take a clear photo of the label and the app will read the name.</p>
-  <div class="acts"><label class="btn" for="sc-file" style="display:inline-flex;align-items:center;margin:0">Take a photo</label><input type="file" id="sc-file" accept="image/*" capture="environment" hidden></div>
-  <label for="sc-q">Or search by name</label><div class="sc-search"><input id="sc-q" autocomplete="off" placeholder="e.g. sertraline" value="${esc(m ? m.name : '')}"><button class="btn ghost" data-sc="search">Search</button></div>
+  <div class="cam" id="sc-cam" hidden><video id="sc-v" playsinline muted autoplay></video><div class="cam-box"></div><p class="cam-hint" id="sc-hint" role="status">Fit the barcode in the box</p></div>
+  <div class="acts" id="sc-camacts">
+    <button class="btn" data-sc="cam" id="sc-start">Scan barcode</button>
+    <button class="btn" data-sc="read" id="sc-read" hidden>Read the label</button>
+    <label class="btn ghost" for="sc-file" style="display:inline-flex;align-items:center;margin:0">Use a photo</label><input type="file" id="sc-file" accept="image/*" hidden>
+  </div>
+  <p class="muted" style="margin-top:4px">Point at the barcode on the box or bottle. A pharmacy sticker's barcode is usually the pharmacy's own, so for those tap <b>Read the label</b>.</p>
+  <label for="sc-q">Or search by name</label><div class="sc-search"><input id="sc-q" autocomplete="off" placeholder="e.g. sertraline" value="${esc(query || (m ? m.name : ''))}"><button class="btn ghost" data-sc="search">Search</button></div>
   <div id="sc-res">${results()}</div>
-  <p class="sc-note">Your photo stays on this phone. Lookups go straight to the FDA's public drug database and include only the barcode number or drug name.</p>
+  <p class="sc-note">Nothing from the camera is saved or sent. Lookups go straight to the FDA's public drug database and include only the drug code or name.</p>
   <div class="acts" style="justify-content:center"><button class="btn ghost" data-sc="close">Close</button></div>`);
 }
 const update = () => { const r = $('#sc-res'); if (r) r.innerHTML = results(); };
 async function run(fn) {
   state.busy = true; state.err = ''; state.results = []; update();
-  try { state.results = await fn(); if (!state.results.length && !state.err) state.err = 'Nothing matched. Try a closer, sharper photo of the barcode, or search by name.'; }
+  try { state.results = await fn(); if (!state.results.length && !state.err) state.err = 'Nothing matched. Try the barcode on the drug\'s box, read the label again in good light, or search by name.'; }
   catch (e) { state.err = e.message || 'Something went wrong.'; }
   state.busy = false; update();
+  if (state.results.length) $('#sc-res')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
 }
 const setStatus = s => { state.status = s; update(); };
+const setQuery = v => { const i = $('#sc-q'); if (i && v) i.value = v; };
+// the same search the Search button runs
+const searchName = (v, text = '') => byNames(v.split(/\s+/).concat([v]), text);
+
+async function fromNdc(ndc, list) { setStatus('Looking it up…'); const r = await byNdc(ndc, list); if (r[0]) setQuery(r[0].name); return r; }
+// Label text → printed NDC if there is one (exact), else the drug name next to the strength, else any likely words.
+async function fromText(text) {
+  const dose = strengthIn(text), want = /\b(CAP|CAPS|CAPSULES?)\b/i.test(text) ? 'Capsule' : /\b(TAB|TABS|TABLETS?)\b/i.test(text) ? 'Tablet' : '';
+  const withDose = r => { r.forEach(x => { if (!x.dose) x.dose = dose; }); return want ? r.sort((a, b) => (b.form.endsWith(want.toLowerCase()) || b.form === want) - (a.form.endsWith(want.toLowerCase()) || a.form === want)) : r; };
+  const ndcs = ndcInText(text);
+  if (ndcs) { const r = await fromNdc('', ndcs); if (r.length) return r; }
+  const name = drugName(text);
+  setStatus('Looking it up…');
+  if (name) { setQuery(name.toLowerCase()); const r = await searchName(name.toLowerCase(), text); if (r.length) return withDose(r); }
+  return withDose(await byNames(nameWords(text), text));
+}
 async function fromPhoto(file) {
+  stopCam();
   await run(async () => {
     setStatus('Reading the barcode…');
-    const c = await shrink(file);
-    const code = await readBarcode(c).catch(() => null), ndc = code && ndcFrom(code);
-    if (ndc) {
-      setStatus('Looking it up…');
-      const r = await byNdc(ndc);
-      if (r.length) return r;
-    }
-    setStatus('No barcode found. Reading the label text…');
-    const text = await readText(await shrink(file, 2000), p => setStatus(`Reading the label text… ${p}%`));
-    setStatus('Looking it up…');
-    const r = await byNames(nameWords(text), text);
-    const dose = strengthIn(text);
-    r.forEach(x => { if (!x.dose) x.dose = dose; });
-    return r;
+    const code = await readBarcode(await shrink(file)).catch(() => null), ndc = code && ndcFrom(code);
+    if (ndc) { const r = await fromNdc(ndc); if (r.length) return r; }
+    setStatus('Reading the label…');
+    return fromText(await readText(await shrink(file, 2000), p => setStatus(`Reading the label… ${p}%`)));
   });
 }
+
+// ---- live camera: reads barcodes as you point; "Read the label" reads the text of the current view ----
+let cam = null; // { stream, timer }
+async function startCam() {
+  if (cam) return;
+  const box = $('#sc-cam'), v = $('#sc-v');
+  if (!navigator.mediaDevices?.getUserMedia) { state.err = 'This browser can\'t use the camera here. Use a photo instead.'; update(); return; }
+  let stream;
+  try { stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: 'environment', width: { ideal: 1920 }, height: { ideal: 1080 } }, audio: false }); }
+  catch (e) { state.err = 'Camera access is off. Allow the camera for Daily Dose in Settings, or use a photo instead.'; update(); return; }
+  if (!$('#sc-v')) { stream.getTracks().forEach(t => t.stop()); return; } // sheet closed meanwhile
+  cam = { stream, timer: 0, lastHint: 0 };
+  v.srcObject = stream; box.hidden = false; $('#sc-start').hidden = true; $('#sc-read').hidden = false;
+  state.err = ''; state.results = []; update();
+  await v.play().catch(() => {});
+  await loadScript(abs('vendor/zxing.min.js')).catch(e => { state.err = e.message; update(); });
+  tick();
+}
+function stopCam() {
+  if (!cam) return;
+  clearTimeout(cam.timer); cam.stream.getTracks().forEach(t => t.stop()); cam = null;
+  const box = $('#sc-cam'); if (box) box.hidden = true;
+  const st = $('#sc-start'), rd = $('#sc-read'); if (st) { st.hidden = false; st.textContent = 'Scan again'; } if (rd) rd.hidden = true;
+}
+// The part of the video frame under the on-screen box (the video fills its frame with object-fit: cover).
+function frame(onlyBox) {
+  const v = $('#sc-v'), vw = v.videoWidth, vh = v.videoHeight; if (!vw) return null;
+  let sx = 0, sy = 0, sw = vw, sh = vh;
+  if (onlyBox) {
+    const cw = v.clientWidth, ch = v.clientHeight, k = Math.max(cw / vw, ch / vh), b = v.parentNode.querySelector('.cam-box');
+    const vr = v.getBoundingClientRect(), br = b.getBoundingClientRect();
+    sx = Math.max(0, (br.left - vr.left - (cw - vw * k) / 2) / k); sy = Math.max(0, (br.top - vr.top - (ch - vh * k) / 2) / k);
+    sw = Math.min(vw - sx, br.width / k); sh = Math.min(vh - sy, br.height / k);
+  }
+  const s = Math.min(1, 1280 / sw), c = document.createElement('canvas');
+  c.width = Math.round(sw * s); c.height = Math.round(sh * s);
+  c.getContext('2d').drawImage(v, sx, sy, sw, sh, 0, 0, c.width, c.height);
+  return c;
+}
+let liveReader = null;
+function decodeLive(c) {
+  const Z = window.ZXing; if (!Z) return null;
+  if (!liveReader) { const h = new Map(); h.set(Z.DecodeHintType.POSSIBLE_FORMATS, [Z.BarcodeFormat.UPC_A, Z.BarcodeFormat.EAN_13, Z.BarcodeFormat.DATA_MATRIX, Z.BarcodeFormat.CODE_128]); liveReader = new Z.MultiFormatReader(); liveReader.setHints(h); }
+  try { return liveReader.decode(new Z.BinaryBitmap(new Z.HybridBinarizer(new Z.HTMLCanvasElementLuminanceSource(c)))).getText(); } catch (e) { return null; }
+}
+const hint = t => { const h = $('#sc-hint'); if (h) h.textContent = t; };
+function tick() {
+  if (!cam) return;
+  const c = !state.busy && frame(true), code = c && decodeLive(c);
+  if (code) {
+    const ndc = ndcFrom(code);
+    if (ndc) {
+      navigator.vibrate?.(60); stopCam();
+      run(async () => { const r = await fromNdc(ndc); if (!r.length) state.err = 'That barcode isn\'t in the FDA\'s database. Tap Scan again and try Read the label, or search by name.'; return r; });
+      return;
+    }
+    if (Date.now() - cam.lastHint > 3000) { cam.lastHint = Date.now(); hint('That looks like the pharmacy\'s barcode. Tap Read the label instead.'); }
+  }
+  cam.timer = setTimeout(tick, 180);
+}
+async function readLabel() {
+  if (!cam) return;
+  const c = frame(false); if (!c) return;
+  stopCam();
+  await run(async () => { setStatus('Reading the label…'); return fromText(await readText(c, p => setStatus(`Reading the label… ${p}%`))); });
+}
+
 function pick(i) {
   const r = state.results[i]; if (!r) return;
   if (state.attachTo) {
@@ -209,7 +325,7 @@ function about(id) {
   }
   const boxed = L.sections.find(s => s[0] === 'Boxed warning'), rest = L.sections.filter(s => s !== boxed);
   sheet(`<p class="rep-k">About this med</p><h2 id="sc-t">${esc(m.name)}${m.dose ? ' ' + esc(m.dose) : ''}</h2>
-  <p class="muted">${esc([L.generic && L.generic.toLowerCase() !== m.name.toLowerCase() ? title(L.generic) : '', L.maker].filter(Boolean).join(' · '))}</p>
+  ${L.generic && plain(L.generic) !== plain(m.name) ? `<p class="muted">${esc(title(plain(L.generic)))}</p>` : ''}
   ${boxed ? `<div class="boxed"><b>Boxed warning</b><p>${esc(boxed[1])}</p></div>` : ''}
   <div class="secs">${rest.map(([t, x]) => `<details><summary>${esc(t)}</summary><p>${esc(x)}</p></details>`).join('') || '<p>No details in this label.</p>'}</div>
   ${L.updated && daysSince(L.updated) <= 45 ? `<p class="sc-status">The FDA updated this label${L.eff ? ` (revised ${esc(L.eff)})` : ''}. What you see here is the new version.</p>` : ''}
@@ -217,20 +333,23 @@ function about(id) {
   <div class="acts" style="justify-content:center"><button class="btn ghost" data-sc="find" data-id="${esc(id)}">Update label</button><button class="btn" data-sc="close">Close</button></div>`);
 }
 
-function open(attachTo = null) { state = { busy: false, status: '', results: [], err: '', attachTo }; renderScan(); }
+function open(attachTo = null) { state = { busy: false, status: '', results: [], err: '', attachTo }; renderScan(); if (!attachTo) startCam(); }
 document.addEventListener('click', e => {
   const b = e.target.closest('[data-sc]'); if (!b) return;
   const a = b.dataset.sc;
   if (a === 'close') close();
   else if (a === 'pick') pick(+b.dataset.i);
-  else if (a === 'find') { open(b.dataset.id); const v = $('#sc-q').value.trim(); if (v) run(() => byNames(v.split(/\s+/).concat([v]))); }
-  else if (a === 'search') { const v = $('#sc-q').value.trim(); if (v) run(() => byNames(v.split(/\s+/).concat([v]))); }
+  else if (a === 'cam') startCam();
+  else if (a === 'read') readLabel();
+  else if (a === 'find') { open(b.dataset.id); const v = $('#sc-q').value.trim(); if (v) run(() => searchName(v)); }
+  else if (a === 'search') { const v = $('#sc-q').value.trim(); if (v) { stopCam(); run(() => searchName(v)); } }
 });
 document.addEventListener('keydown', e => {
   if (e.key === 'Enter' && e.target.id === 'sc-q') { e.preventDefault(); $('[data-sc=search]').click(); }
   if (e.key === 'Escape' && $('.sheet.scan')) close();
 });
 document.addEventListener('change', e => { if (e.target.id === 'sc-file' && e.target.files[0]) fromPhoto(e.target.files[0]); });
+document.addEventListener('visibilitychange', () => { if (document.hidden) stopCam(); });
 
 // ---- keep saved labels current ----
 // The FDA refreshes its label data weekly. About once a month, on an app open while online, re-check each saved
@@ -259,5 +378,5 @@ const kick = () => setTimeout(refreshLabels, 4000);
 if (window.DD_READY) kick(); else document.addEventListener('dd-ready', kick, { once: true });
 document.addEventListener('visibilitychange', () => { if (!document.hidden) kick(); });
 
-window.DDScan = { open, about, _test: { refreshLabels, ndcFrom, productNdcs, byNdc, byNames, nameWords, strengthIn, labelFrom, readBarcode, shrink } };
+window.DDScan = { open, about, _test: { refreshLabels, fromText, drugName, ndcInText, ndcFrom, productNdcs, byNdc, byNames, nameWords, strengthIn, labelFrom, readBarcode, shrink } };
 }

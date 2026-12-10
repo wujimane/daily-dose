@@ -169,7 +169,7 @@ function takeToggle(k) {
 
 // ---- Meds ----
 function renderMeds() {
-  $('#meds').innerHTML = S.meds.map(m => `<div class="med"><div><b>${esc(m.name)} ${esc(m.dose)}</b><p class="muted">${m.w.map(w => fmt(toM(w.s)) + (m.vary ? '–' + fmt(toM(w.e)) : '')).join(', ')} · ${m.vary ? 'varies daily' : 'same time daily'}${m.note ? ' · ' + esc(m.note) : ''}</p></div><span class="medb"><button class="btn ghost small" data-info="${esc(m.id)}" aria-label="About ${esc(m.name)}">${m.label && m.label.sections.some(s => s[0] === 'Boxed warning') ? '⚠︎ ' : ''}About</button><button class="btn ghost small" data-e="${esc(m.id)}">Edit</button></span></div>`).join('')
+  $('#meds').innerHTML = S.meds.map(m => `<div class="med" data-id="${esc(m.id)}"><div><b>${esc(m.name)} ${esc(m.dose)}</b><p class="muted">${m.w.map(w => fmt(toM(w.s)) + (m.vary ? '–' + fmt(toM(w.e)) : '')).join(', ')} · ${m.vary ? 'varies daily' : 'same time daily'}${m.note ? ' · ' + esc(m.note) : ''}</p></div><span class="medb"><button class="btn ghost small" data-info="${esc(m.id)}" aria-label="About ${esc(m.name)}">${m.label && m.label.sections.some(s => s[0] === 'Boxed warning') ? '⚠︎ ' : ''}About</button><button class="btn ghost small" data-e="${esc(m.id)}">Edit</button></span></div>`).join('')
     || '<div class="empty" style="margin-top:0"><h3>No meds yet</h3><p class="muted" style="margin:0">Tap Add a med to set up your first one.</p></div>';
 }
 let editing = null, formLabel = null;
@@ -201,7 +201,7 @@ function openForm(id, prefill) {
     else { b.dataset.sure = '1'; b.textContent = 'Tap again to delete'; }
   };
   f.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
-  $('#fn').focus();
+  if (!id && !prefill) $('#fn').focus(); // only for a brand-new med typed by hand
 }
 $('#form').addEventListener('submit', e => {
   e.preventDefault();
@@ -263,7 +263,16 @@ function toast(msg) {
   el.textContent = msg; el.hidden = false; clearTimeout(toastT); toastT = setTimeout(() => { el.hidden = true; }, 2200);
 }
 $('#plan').addEventListener('click', e => { const b = e.target.closest('[data-k]'); if (b) takeToggle(b.dataset.k); });
-$('#meds').addEventListener('click', e => { const b = e.target.closest('[data-e]'), i = e.target.closest('[data-info]'); if (b) openForm(b.dataset.e); if (i && window.DDScan) DDScan.about(i.dataset.info); });
+$('#meds').addEventListener('click', e => {
+  const b = e.target.closest('[data-e]'); if (b) return openForm(b.dataset.e);
+  const i = e.target.closest('[data-info]') || e.target.closest('.med[data-id]'); // tapping a med shows its info
+  if (i && window.DDScan) DDScan.about(i.dataset.info || i.dataset.id);
+});
+// Hide the tab bar while typing, so it doesn't ride up on the keyboard.
+let typingT = 0;
+const isTyping = el => el && (el.tagName === 'TEXTAREA' || el.tagName === 'SELECT' || (el.tagName === 'INPUT' && !/^(checkbox|radio|button|submit|file|range|color)$/.test(el.type)));
+document.addEventListener('focusin', e => { if (isTyping(e.target)) { clearTimeout(typingT); document.body.classList.add('typing'); } });
+document.addEventListener('focusout', () => { clearTimeout(typingT); typingT = setTimeout(() => { if (!isTyping(document.activeElement)) document.body.classList.remove('typing'); }, 250); });
 $('#scanbtn').onclick = () => window.DDScan && DDScan.open();
 $('#add').onclick = () => openForm(null);
 

@@ -20,3 +20,12 @@ npx wrangler dev
 - Push notifications (needs a small Cloudflare Worker to send them).
 - Real email delivery for sign-in codes (needs a domain).
 - Calendar sync (Google, Apple, Outlook) so reminders land before or after meetings.
+
+## Checks before a release
+
+With `npm run dev` running in another terminal:
+
+- `npm run test:layout`: signs up a test account and checks every screen at 320px and 390px wide. Fails on anything that sticks out of its box or off the screen.
+- `npm run test:scan`: live camera barcode, reading a pharmacy label, and search results.
+
+Set `BASE=https://daily-dose.mkarstet.workers.dev` to run them against the live site; the test account is deleted at the end.
