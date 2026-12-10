@@ -69,6 +69,7 @@ function rollover() {
     S.lastEval = k; k = addDays(k, 1);
   }
   S.hist = S.hist.slice(-120);
+  settleSupply();
   const cut = addDays(t, -90);
   for (const d of Object.keys(S.log)) if (d < cut) delete S.log[d];
   for (const d of Object.keys(S.prnLog || {})) if (d < cut) delete S.prnLog[d];
@@ -120,6 +121,42 @@ function growPlant(n) {
 }
 
 // ---- Today ----
+// ---- refills: count down the supply as doses are tapped ----
+const REFILL_DAYS = 7; // warn about a week out: pharmacies often need a day or two
+const msAt = (k, m) => parseKey(k).getTime() + m * 60000;
+const countFrom = () => Math.floor(Date.now() / 60000) * 60000 - 1; // the log keeps whole minutes: count doses from this minute on
+function usedSince(m, at, until = Infinity) {
+  let n = 0;
+  const hit = t => { const x = t; return x > at && x <= until; };
+  if (m.prn) { for (const [k, ids] of Object.entries(S.prnLog || {})) for (const t of ids[m.id] || []) if (hit(msAt(k, t))) n++; }
+  else for (const [k, lg] of Object.entries(S.log)) for (const [key, t] of Object.entries(lg)) if (t != null && key.startsWith(m.id + '-') && hit(msAt(k, t))) n++;
+  return n;
+}
+function supplyOf(m) {
+  const s = m.supply; if (!s || s.n == null) return null;
+  const per = s.per || 1, left = Math.max(0, s.at ? s.n - per * usedSince(m, s.at) : s.n);
+  const perDay = m.prn ? 0 : per * m.w.length, days = perDay ? Math.floor(left / perDay) : null;
+  return { left, days, refills: s.refills ?? null, qty: s.qty || null, low: days != null ? days <= REFILL_DAYS : left <= 2 * per,
+    out: days != null ? new Date(Date.now() + days * 864e5).toLocaleDateString(undefined, { month: 'short', day: 'numeric' }) : '' };
+}
+// The log keeps 90 days. Fold doses older than 80 days into the count, so pruning never loses any.
+function settleSupply() {
+  const old = Date.now() - 80 * 864e5;
+  for (const m of S.meds) { const s = m.supply; if (s && s.n != null && s.at && s.at < old) { s.n = Math.max(0, s.n - (s.per || 1) * usedSince(m, s.at, old)); s.at = old; } }
+}
+function refilled(id) {
+  const m = S.meds.find(x => x.id === id), c = m && supplyOf(m); if (!c) return;
+  if (!c.qty) { openForm(id); setTimeout(() => $('#fq')?.focus(), 80); return; }
+  m.supply = Object.assign({}, m.supply, { n: c.left + c.qty, at: countFrom(), refills: c.refills == null ? null : Math.max(0, c.refills - 1) });
+  S.medsAt = Date.now(); save(); render();
+  toast(`Added ${c.qty}. ${m.supply.refills == null ? '' : m.supply.refills === 1 ? '1 refill left.' : m.supply.refills + ' refills left.'}`.trim());
+}
+const pills = n => n === 1 ? '1 left' : n + ' left';
+function refillCards() {
+  return S.meds.map(m => [m, supplyOf(m)]).filter(([, c]) => c && c.low).map(([m, c]) => `<div class="refill" role="status"><div><b>${esc(m.name)}${c.left === 0 ? ': out' : `: ${pills(c.left)}`}</b><p>${c.days != null && c.left ? `About ${c.days === 1 ? '1 day' : c.days + ' days'}, runs out around ${esc(c.out)}. ` : ''}${c.refills === 0 ? 'No refills left: ask your prescriber for a new prescription.' : c.refills ? `${c.refills} refill${c.refills === 1 ? '' : 's'} left. Time to order one.` : 'Time to refill.'}</p></div><button class="btn small" data-refill="${esc(m.id)}">${c.qty ? 'I picked it up' : 'Update count'}</button></div>`).join('');
+}
+document.addEventListener('click', e => { const b = e.target.closest('[data-refill]'); if (b) refilled(b.dataset.refill); });
+
 function renderToday() {
   const t = today(), ds = dosesFor(t), lg = S.log[t] || {}, left = ds.filter(x => lg[x.key] == null).length;
   const doneToday = isDone(t), cur = S.streak + (doneToday ? 1 : 0), best = Math.max(S.best, cur), hr = new Date().getHours(), nm = nowM();
@@ -151,6 +188,7 @@ function renderToday() {
     if (tk == null) st = nm > x.e ? '<span class="late">Window passed · still take it if you can</span>' : nm >= x.t ? '<span class="due">Due now</span>' : (x.m.vary ? 'Today\'s time, between ' + fmt(x.s) + ' and ' + fmt(x.e) : 'Every day at ' + fmt(x.t));
     return `<li class="${tk != null ? 'done' : ''}"><span class="t">${fmt(x.t)}</span><div><div class="nm">${esc(x.m.name)} ${esc(x.m.dose)}</div><div class="why">${tk != null ? 'Taken' : st}${x.m.note ? ' · ' + esc(x.m.note) : ''}</div></div>${tk != null ? `<button class="tk" data-k="${esc(x.key)}" aria-label="Undo taken">✓ ${fmt(tk)}</button>` : `<button class="btn small" data-k="${esc(x.key)}">Taken</button>`}</li>`;
   }).join('');
+  $('#refills').innerHTML = refillCards();
   $('#emptyToday').innerHTML = ds.length ? '' : `<div class="empty"><h3>Nothing scheduled yet</h3><p class="muted">Add your first med and your plant starts growing.</p><a class="btn" href="#meds" style="display:inline-flex;align-items:center;text-decoration:none">Add a med</a></div>`;
 }
 
@@ -176,12 +214,13 @@ let flagsAt = -1, flagsFor = {};
 function renderMeds() {
   if (window.DDScan && flagsAt !== S.medsAt) { flagsAt = S.medsAt; try { flagsFor = DDScan.flags(S.meds); } catch (e) { flagsFor = {}; } }
   const about = m => `<button class="btn ghost small" data-info="${esc(m.id)}" aria-label="About ${esc(m.name)}">${m.label && m.label.sections.some(s => s[0] === 'Boxed warning') ? '⚠︎ ' : ''}About</button>`;
+  const sup = m => { const c = supplyOf(m); return c ? `<p class="${c.low ? 'flag' : 'muted'}">${c.left === 0 ? 'Out' : pills(c.left)}${c.days != null && c.left ? ` · about ${c.days} day${c.days === 1 ? '' : 's'}` : ''}${c.refills != null ? ` · ${c.refills} refill${c.refills === 1 ? '' : 's'}` : ''}</p>` : ''; };
   const flag = m => flagsFor[m.id] ? `<p class="flag">⚠︎ Label mentions ${esc(flagsFor[m.id].join(', '))}</p>` : '';
   const daily = S.meds.filter(m => !m.prn), some = S.meds.filter(m => m.prn);
-  $('#meds').innerHTML = daily.map(m => `<div class="med" data-id="${esc(m.id)}"><div><b>${esc(m.name)} ${esc(m.dose)}</b><p class="muted">${m.w.map(w => fmt(toM(w.s)) + (m.vary ? '–' + fmt(toM(w.e)) : '')).join(', ')} · ${m.vary ? 'varies daily' : 'same time daily'}${m.note ? ' · ' + esc(m.note) : ''}</p>${flag(m)}</div><span class="medb">${about(m)}<button class="btn ghost small" data-e="${esc(m.id)}">Edit</button></span></div>`).join('')
+  $('#meds').innerHTML = daily.map(m => `<div class="med" data-id="${esc(m.id)}"><div><b>${esc(m.name)} ${esc(m.dose)}</b><p class="muted">${m.w.map(w => fmt(toM(w.s)) + (m.vary ? '–' + fmt(toM(w.e)) : '')).join(', ')} · ${m.vary ? 'varies daily' : 'same time daily'}${m.note ? ' · ' + esc(m.note) : ''}</p>${sup(m)}${flag(m)}</div><span class="medb">${about(m)}<button class="btn ghost small" data-e="${esc(m.id)}">Edit</button></span></div>`).join('')
     + (some.length ? `<h2 class="medh">Sometimes I take</h2><p class="muted" style="margin:2px 0 0">No reminders, and they don't count toward your streak.</p>` + some.map(m => {
       const last = lastTook(m.id), recent = last && Date.now() - last.at < 15 * 60000;
-      return `<div class="med" data-id="${esc(m.id)}"><div><b>${esc(m.name)} ${esc(m.dose)}</b><p class="muted">${last ? 'Last taken ' + esc(last.text) : 'None logged yet'}${m.note ? ' · ' + esc(m.note) : ''}</p>${flag(m)}</div><span class="medb">${recent ? `<button class="btn ghost small" data-untook="${esc(m.id)}" aria-label="Undo taking ${esc(m.name)}">Undo</button>` : `<button class="btn small" data-took="${esc(m.id)}" aria-label="Took one ${esc(m.name)}">Took one</button>`}<button class="btn ghost small" data-e="${esc(m.id)}">Edit</button></span></div>`;
+      return `<div class="med" data-id="${esc(m.id)}"><div><b>${esc(m.name)} ${esc(m.dose)}</b><p class="muted">${last ? 'Last taken ' + esc(last.text) : 'None logged yet'}${m.note ? ' · ' + esc(m.note) : ''}</p>${sup(m)}${flag(m)}</div><span class="medb">${recent ? `<button class="btn ghost small" data-untook="${esc(m.id)}" aria-label="Undo taking ${esc(m.name)}">Undo</button>` : `<button class="btn small" data-took="${esc(m.id)}" aria-label="Took one ${esc(m.name)}">Took one</button>`}<button class="btn ghost small" data-e="${esc(m.id)}">Edit</button></span></div>`;
     }).join('') : '')
     || '<div class="empty" style="margin-top:0"><h3>No meds yet</h3><p class="muted" style="margin:0">Scan a bottle or add one by hand to get started.</p></div>';
 }
@@ -203,11 +242,14 @@ function took(id, undo) {
   else (day[id] = day[id] || []).push(nowM());
   save(); renderMeds(); toast(undo ? 'Removed.' : 'Logged. Undo is there for 15 minutes.');
 }
-let editing = null, formLabel = null;
+let editing = null, formLabel = null, formSupply = null;
 function openForm(id, prefill) {
   editing = id;
   const m = S.meds.find(x => x.id === id) || Object.assign({ name: '', dose: '', note: '', vary: true, w: [{ s: '08:00', e: '10:00' }] }, prefill || {});
   formLabel = prefill && prefill.label ? prefill.label : null;
+  const c0 = m.supply ? (m.supply.at ? supplyOf(m) : { left: m.supply.n, refills: m.supply.refills, qty: m.supply.qty }) : null;
+  const sv = { left: c0 ? c0.left : '', per: m.supply?.per || 1, refills: c0?.refills ?? '', qty: c0?.qty ?? '' };
+  formSupply = c0;
   const f = $('#form'); f.hidden = false; document.body.classList.add('noscroll');
   const rows = (n, vary) => Array.from({ length: n }, (_, i) => {
     const w = m.w[i] || { s: ['08:00', '13:00', '20:00'][i], e: ['10:00', '15:00', '22:00'][i] };
@@ -223,6 +265,10 @@ function openForm(id, prefill) {
   <div id="fsched"><label for="fv">Reminder time</label><select id="fv"><option value="1">Varies within a window</option><option value="0">Same time every day</option></select>
   <label for="fk">Doses per day</label><select id="fk"><option>1</option><option>2</option><option>3</option></select>
   <div id="fw"></div></div>
+  <h3 class="fsec">Supply <span class="muted">(optional)</span></h3>
+  <div class="row"><div><label for="fq">Pills left</label><input id="fq" type="number" inputmode="numeric" min="0" max="9999" value="${sv.left}" placeholder="e.g. 30"></div><div><label for="fp">Per dose</label><input id="fp" type="number" inputmode="numeric" min="1" max="20" value="${sv.per}"></div></div>
+  <div class="row"><div><label for="fr">Refills left</label><input id="fr" type="number" inputmode="numeric" min="0" max="99" value="${sv.refills}" placeholder="Not sure"></div><div><label for="ff">Pills per fill</label><input id="ff" type="number" inputmode="numeric" min="1" max="9999" value="${sv.qty}" placeholder="e.g. 30"></div></div>
+  <p class="muted">Counts down each time you tap Taken. Today reminds you about a week before you run out.</p>
   ${S.meds.some(x => x.id === id) ? '<div class="acts"><button class="btn danger" type="button" id="fdel">Delete this med</button></div>' : ''}</div>`;
   $('#fv').value = m.vary ? '1' : '0'; $('#fk').value = String(Math.max(1, m.w.length));
   $('#fsch').value = m.prn ? '1' : '0';
@@ -255,6 +301,13 @@ $('#form').addEventListener('submit', e => {
   const old = S.meds.find(x => x.id === editing);
   const m = { id: editing || 'm' + Date.now().toString(36), name: $('#fn').value.trim() || 'Medication', dose: $('#fd').value.trim(), note: $('#fx').value.trim(), vary, w, added: old ? old.added : today() };
   if (prn) m.prn = true;
+  const num = id => { const v = $(id).value.trim(); return v === '' || isNaN(+v) ? null : Math.max(0, Math.round(+v)); };
+  const q = num('#fq');
+  if (q != null) {
+    const per = Math.max(1, num('#fp') || 1), same = old && old.supply && formSupply && formSupply.left === q && (old.supply.per || 1) === per;
+    m.supply = same ? Object.assign({}, old.supply) : { n: q, at: countFrom(), per };
+    m.supply.refills = num('#fr'); m.supply.qty = num('#ff');
+  }
   const label = formLabel || (old && old.label);
   if (label) m.label = label;
   const i = S.meds.findIndex(x => x.id === m.id);

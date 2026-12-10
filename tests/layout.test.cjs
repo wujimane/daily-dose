@@ -52,7 +52,9 @@ const audit = () => {
     await p.goto(BASE + '/#meds'); await check('meds');
     await p.click('#add'); await p.fill('#fn', 'A very long medication name for testing layout'); await p.evaluate(() => { const v = document.querySelector('#fv'); if (v && !v.checked) v.click(); const k = document.querySelector('#fk'); if (k) { k.value = k.options[k.options.length - 1].value; k.dispatchEvent(new Event('change')); } });
     await check('add form (varies, most doses)');
+    await p.fill('#fq', '8'); await p.fill('#fr', '2'); await p.fill('#ff', '90');
     await p.click('#form [type=submit]'); await p.waitForTimeout(300); await check('meds list');
+    await p.goto(BASE + '/#today'); await p.waitForSelector('.refill'); await check('today with refill card'); await p.goto(BASE + '/#meds'); await p.waitForTimeout(300);
     await p.click('[data-e]'); await check('edit form');
     console.log(width, 'edit focuses name?', await p.evaluate(() => document.activeElement && document.activeElement.id));
     await p.focus('#fn'); await p.waitForTimeout(100); console.log(width, 'nav hidden while typing:', await p.evaluate(() => getComputedStyle(document.querySelector('nav')).display === 'none'));

@@ -37,6 +37,10 @@
 - It's a text search of FDA labels by name, ingredient and drug class (e.g. "NSAIDs"), not a clinical interaction checker. The app says so on every result and points to a pharmacist.
 - "Sometimes I take" meds have no reminders and don't affect streaks. Their "took one" times are kept for 90 days, encrypted like the rest.
 
+## Refill tracking
+- Pills left, refills left and fill size are stored with the med, inside the encrypted data. The count drops as doses are tapped and is worked out on the device. The warning shows on Today about a week before running out.
+- Reading a pharmacy label fills in QTY and REFILLS from the photo, on the device. Nothing about the supply is sent to the pharmacy, the FDA or Daily Dose's server.
+
 ## Planned: private reminders
 
 Push notifications will carry only a random dose ID. The service worker looks the ID up in the on-device data (IndexedDB) and builds the notification text locally. The server knows only that some account has reminders at certain times.

@@ -8,7 +8,8 @@
     "test:layout": "node tests/layout.test.cjs",
     "test:scan": "node tests/scan.test.cjs",
     "test:lock": "node tests/lock.test.cjs",
-    "test:check": "node tests/check.test.cjs"
+    "test:check": "node tests/check.test.cjs",
+    "test:refill": "node tests/refill.test.cjs"
   },
   "dependencies": {
     "@simplewebauthn/server": "14.2.0"

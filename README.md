@@ -29,5 +29,6 @@ With `npm run dev` running in another terminal:
 - `npm run test:scan`: live camera barcode and QR codes, reading a pharmacy label, and search results.
 - `npm run test:lock`: auto-lock with a simulated Face ID.
 - `npm run test:check`: "Can I take this?" (Advil against fluoxetine and lisinopril, real FDA data) and the Sometimes I take list.
+- `npm run test:refill`: supply counting, the Today warning, a refill, and old doses folded into the count.
 
 Set `BASE=https://daily-dose.mkarstet.workers.dev` to run them against the live site; the test account is deleted at the end.

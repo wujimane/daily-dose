@@ -377,7 +377,15 @@ async function searchName(v, text = '') {
 
 async function fromNdc(ndc, list) { setStatus('Looking it up…'); const r = await byNdc(ndc, list); if (r[0]) setQuery(r[0].name); return r; }
 // Label text → printed NDC if there is one (exact), else the drug name next to the strength, else any likely words.
+// "QTY: 30" and "REFILLS: 3" (or "NO REFILLS") on a pharmacy label → the med's supply
+function rxInfo(text) {
+  const q = /\b(?:QTY|QUANTITY|DISP(?:ENSED)?)\W{0,4}(\d{1,4})\b/i.exec(text), r = /\bREF(?:ILLS?)?(?:\s*LEFT|\s*REMAINING)?\W{0,4}(\d{1,2})\b/i.exec(text);
+  const none = /\bNO\s+REFILLS?\b/i.test(text);
+  if (!q && !r && !none) return null;
+  return { n: q ? +q[1] : null, qty: q ? +q[1] : null, refills: none ? 0 : r ? +r[1] : null, per: 1 };
+}
 async function fromText(text) {
+  state.rx = rxInfo(text);
   const dose = strengthIn(text), want = /\b(CAP|CAPS|CAPSULES?)\b/i.test(text) ? 'Capsule' : /\b(TAB|TABS|TABLETS?)\b/i.test(text) ? 'Tablet' : '';
   const withDose = r => { r.forEach(x => { if (!x.dose) x.dose = dose; }); return want ? r.sort((a, b) => (b.form.endsWith(want.toLowerCase()) || b.form === want) - (a.form.endsWith(want.toLowerCase()) || a.form === want)) : r; };
   const ndcs = ndcInText(text);
@@ -478,7 +486,7 @@ async function pick(i) {
     close(); about(id); return;
   }
   close();
-  DD.openMedForm({ name: r.name, dose: r.dose, note: r.form, label: r.label });
+  DD.openMedForm({ name: r.name, dose: r.dose, note: r.form, label: r.label, ...(state.rx && state.rx.n != null ? { supply: state.rx } : {}) });
 }
 
 // ---- "About this med" ----
@@ -610,5 +618,5 @@ function flags(meds) {
   for (const m of meds) { const h = checkAgainst(m, meds).filter(r => r.hits.length); if (h.length) out[m.id] = h.map(r => r.med.name); }
   return out;
 }
-window.DDScan = { open, about, check: () => open(null, true), flags, _test: { between, checkAgainst, lookFor, enrich, searchName, guideFrom, readable, fromCode, refreshLabels, fromText, drugName, ndcInText, ndcFrom, productNdcs, byNdc, byNames, nameWords, strengthIn, labelFrom, readBarcode, shrink } };
+window.DDScan = { open, about, check: () => open(null, true), flags, _test: { rxInfo, between, checkAgainst, lookFor, enrich, searchName, guideFrom, readable, fromCode, refreshLabels, fromText, drugName, ndcInText, ndcFrom, productNdcs, byNdc, byNames, nameWords, strengthIn, labelFrom, readBarcode, shrink } };
 }

@@ -206,3 +206,7 @@ body{overflow-wrap:break-word}
 .ck-lead{font-weight:700;margin:10px 0 0}
 .btn.wide{width:100%;margin-top:10px}
 .medh{font-size:22px;margin:24px 0 0}
+.refill{background:#fff;margin-bottom:18px;color:#13221a;border:1px solid #e3d6c0;border-left:6px solid #c77700;border-radius:12px;padding:12px 14px;margin-top:12px;display:flex;gap:12px;align-items:center;justify-content:space-between}
+.refill p{margin:4px 0 0;font-size:15px}
+.refill .btn{flex:none}
+.fsec{font-size:18px;margin:22px 0 0}.fsec .muted{font-size:15px;font-weight:400}

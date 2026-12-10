@@ -66,6 +66,14 @@ const fs = require('fs');
   ok(r.length && /fluoxetine/i.test(r[0]) && r.length <= 4, 'label read → fluoxetine, few rows');
   ok(!r.some(x => /Rx|Prepack|Teva|Aurobindo/i.test(x)), 'no company names in rows');
   await p.screenshot({ path: SP + 'c2-label.png' });
+  { // QTY and REFILLS on the label fill in the supply
+    const q0 = await p.inputValue('#sc-q');
+    await p.click('#sc-res [data-sc=pick] >> nth=0'); await p.waitForSelector('#form:not([hidden])');
+    const sup = [await p.inputValue('#fq'), await p.inputValue('#fr'), await p.inputValue('#ff')];
+    ok(sup.join() === '30,3,30', 'label QTY and REFILLS fill the supply: ' + sup.join());
+    await p.click('#fcancel'); await p.click('#scanbtn'); await p.waitForTimeout(400); await p.fill('#sc-q', q0);
+    await p.click('[data-sc=search]'); await done(); r = await rows();
+  }
   // search button gives the same top result
   const first = r[0];
   await p.click('[data-sc=search]'); await done();
