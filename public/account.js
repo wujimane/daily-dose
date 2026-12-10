@@ -107,6 +107,7 @@ let acct = { signedIn: false, version: 0, credId: null, lastSync: null, email: '
 let info = {};               // from /api/me
 let dek = null, busy = false, msg = '', view = '', pendingRk = null, dirty = false, timer = null;
 let form = { email: '', screenCode: '' };
+let onboarding = false;     // just signed up: show the optional extras before entering the app
 let pairing = null;          // { id, token, priv, code, signedOut } while this phone waits for approval
 const saveAcct = () => DDStore.set('acct', acct).catch(() => {});
 async function setDek(raw) { dek = await importDek(raw); await DDStore.set('dek', dek); }
@@ -182,7 +183,7 @@ async function emailVerify(withConsent) {
   form = { email: '', screenCode: '' };
   if (r.created) {
     // Brand-new account (or one with nothing stored yet): this phone makes the data key.
-    await setDek(rand(32)); view = 'welcome'; msg = '';
+    await setDek(rand(32)); onboarding = true; view = ''; msg = '';
     dirty = true; await sync();
   } else if (dek) { view = ''; await sync(); }
   else { view = 'unlock'; msg = ''; }
@@ -298,17 +299,28 @@ async function deleteAccount() {
   await clearLocal(); msg = 'Account deleted. Everything stored on our server is gone. Your data on this phone is untouched.';
 }
 async function clearLocal() {
-  acct = { signedIn: false, version: 0, credId: null, lastSync: null, email: '' }; dek = null; pendingRk = null; view = ''; info = {}; pairing = null;
+  acct = { signedIn: false, version: 0, credId: null, lastSync: null, email: '' }; dek = null; pendingRk = null; view = ''; info = {}; pairing = null; onboarding = false;
   await Promise.all([DDStore.del('dek'), DDStore.del('pendingRk'), saveAcct()]).catch(() => {});
 }
 
 // ---- UI: the Account panel in Settings ----
 const rkInput = '<label for="rkin">Recovery key</label><input id="rkin" autocomplete="off" autocapitalize="characters" spellcheck="false" placeholder="XXXX-XXXX-XXXX-XXXX-XXXX-XXXX-XXXX-XXXX">';
+// Until you're signed in and your data is unlocked, the whole app is covered by a welcome screen.
+let wasGated = null;
 function render() {
-  const el = $('#acct'); if (!el) return;
+  const gated = !acct.signedIn || !dek || onboarding;
+  document.body.classList.toggle('gated', gated);
+  document.body.classList.remove('booting');
+  if (wasGated && !gated) { if (location.hash !== '#today') location.hash = '#today'; window.scrollTo(0, 0); }
+  wasGated = gated;
+  const el = gated ? $('#gatebody') : $('#acct'), other = gated ? $('#acct') : $('#gatebody');
+  if (other) other.innerHTML = '';
+  if (!el) return;
   const note = msg ? `<p class="acct-msg" role="status">${esc(msg)}</p>` : '';
   const faceOK = passkeysOK();
-  let h = '<h3>Account &amp; sync</h3>';
+  const extras = () => `<div class="set"><span><b>Recovery key</b><br><span class="muted">${info.hasRecovery ? 'Saved. You can make a new one, which replaces the old key.' : 'None yet. Without one, losing all your phones means losing your data.'}</span></span><button class="btn ${info.hasRecovery ? 'ghost' : ''} small" data-a="mkrk">${info.hasRecovery ? 'Replace' : 'Create'}</button></div>`
+    + (faceOK ? `<div class="set"><span><b>Face ID sign-in</b><br><span class="muted">${acct.credId ? 'On for this phone.' : 'Sign in with a glance instead of an email code.'}</span></span>${acct.credId ? '<span class="soon">On</span>' : '<button class="btn ghost small" data-a="addface">Turn on</button>'}</div>` : '');
+  let h = gated ? '' : '<h3>Account &amp; sync</h3>';
   if (pendingRk) {
     h += `<p style="margin:0">This is your <b>recovery key</b>. If you ever lose all your phones, it's the only way back into your data. We can't reset it for you. Save it somewhere safe, like your password manager.</p>
     <p class="rk">${esc(pendingRk)}</p>
@@ -336,22 +348,23 @@ function render() {
     h += `<p style="margin:0">Signed in as <b>${esc(acct.email || info.email || '')}</b>. To unlock your meds and history on this phone, choose one:</p>${note}
     <div class="acts"><button class="btn" data-a="pair">Approve from my other phone</button>${faceOK && info.passkeys ? '<button class="btn ghost" data-a="faceid">Use Face ID</button>' : ''}<button class="btn ghost" data-a="userk">Use recovery key</button></div>
     <button class="linkbtn" data-a="signout">Sign out</button>`;
+  } else if (acct.signedIn && onboarding) {
+    h += `<h2>You're all set</h2><p style="margin:0">Your account is ready and encrypted sync is on. Two optional extras you can also set up later in Settings:</p>${note}${extras()}
+    <div class="acts"><button class="btn" data-a="enter">Start using Daily Dose</button></div>`;
   } else if (acct.signedIn) {
     const when = acct.lastSync ? new Date(acct.lastSync).toLocaleString(undefined, { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' }) : 'not yet';
     h += `<p style="margin:0">Signed in as <b>${esc(acct.email || info.email || '')}</b>. Encrypted sync is on. Last synced: ${esc(when)}.</p>${note}`;
-    if (view === 'welcome') h += `<p class="acct-msg">Your account is ready. Two optional extras below: a recovery key, so you can never get locked out, and Face ID for faster sign-in.</p>`;
-    h += `<div class="set"><span><b>Recovery key</b><br><span class="muted">${info.hasRecovery ? 'Saved. You can make a new one, which replaces the old key.' : 'None yet. Without one, losing all your phones means losing your data.'}</span></span><button class="btn ${info.hasRecovery ? 'ghost' : ''} small" data-a="mkrk">${info.hasRecovery ? 'Replace' : 'Create'}</button></div>`;
-    if (faceOK) h += `<div class="set"><span><b>Face ID sign-in</b><br><span class="muted">${acct.credId ? 'On for this phone.' : 'Sign in with a glance instead of an email code.'}</span></span>${acct.credId ? '<span class="soon">On</span>' : '<button class="btn ghost small" data-a="addface">Turn on</button>'}</div>`;
+    h += extras();
     h += `<div class="acts"><button class="btn ghost" data-a="sync">Sync now</button><button class="btn ghost" data-a="signout">Sign out</button></div>
     <div class="acts"><button class="btn danger" data-a="delete" id="delacct">Delete account</button></div>`;
   } else {
-    h += `<p class="muted" style="margin:0">Your data is only on this phone right now. Sign in or create an account with your email to sync between devices. No password needed.</p>
+    const local = window.DD && DD.get().meds.length;
+    h += `<h2>Sign in or sign up</h2><p class="muted" style="margin:0">Enter your email and we'll send you a 6-digit code. No password needed.${local ? ' The meds already on this phone will be added to your account.' : ''}</p>
     <label for="em">Email</label><input id="em" type="email" autocomplete="email" inputmode="email" value="${esc(form.email)}">${note}
     <div class="acts"><button class="btn" data-a="email">Continue</button>${faceOK ? '<button class="btn ghost" data-a="faceid">Sign in with Face ID</button>' : ''}</div>
     <button class="linkbtn" data-a="userk">Use a recovery key</button>`;
   }
   el.innerHTML = h;
-  if (view === 'welcome') view = '';
 }
 
 const actions = {
@@ -370,6 +383,7 @@ const actions = {
   sync: async () => { dirty = true; await sync(); if (!msg) DD.toast('Synced.'); },
   signout: signOut,
   copyrk: async () => { try { await navigator.clipboard.writeText(pendingRk); DD.toast('Recovery key copied.'); } catch (e) { DD.toast('Copy failed. Select the key and copy it.'); } },
+  enter: () => { onboarding = false; msg = ''; },
   rkdone: async () => { pendingRk = null; await DDStore.del('pendingRk').catch(() => {}); },
   delete: async () => {
     const b = $('#delacct');
@@ -378,7 +392,7 @@ const actions = {
   },
 };
 document.addEventListener('click', async e => {
-  const b = e.target.closest('#acct [data-a]'); if (!b) return;
+  const b = e.target.closest('[data-acct] [data-a]'); if (!b) return;
   if (busy && b.dataset.a !== 'cancelpair') return;
   busy = b.dataset.a !== 'pair'; b.disabled = true;
   try { const r = await actions[b.dataset.a](); if (r === 'keep') { busy = false; b.disabled = false; return; } }
@@ -393,7 +407,7 @@ document.addEventListener('click', async e => {
 document.addEventListener('keydown', e => {
   if (e.key !== 'Enter') return;
   const id = e.target.id, a = { em: 'email', code: 'verify', rkin: 'recover' }[id];
-  if (a) { e.preventDefault(); $(`#acct [data-a="${a}"]`)?.click(); }
+  if (a) { e.preventDefault(); $(`[data-acct] [data-a="${a}"]`)?.click(); }
 });
 
 window.DDSync = {

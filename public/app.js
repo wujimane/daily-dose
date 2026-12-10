@@ -260,6 +260,7 @@ window.DD = {
 (async () => {
   await load(); rollover(); persist(); route();
   window.DD_READY = true; document.dispatchEvent(new Event('dd-ready'));
+  setTimeout(() => document.body.classList.remove('booting'), 4000); // safety net if account.js fails
 })();
 if (navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(() => {});
 if ('serviceWorker' in navigator && location.protocol !== 'file:') navigator.serviceWorker.register('sw.js').catch(() => {});

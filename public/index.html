@@ -18,7 +18,13 @@
 <link href="https://fonts.googleapis.com/css2?family=Fredoka:wght@500;600;700&family=Figtree:wght@400;600;700&display=swap" rel="stylesheet">
 <link rel="stylesheet" href="styles.css">
 </head>
-<body>
+<body class="booting">
+
+<section id="gate" aria-labelledby="gt">
+  <div class="ghero"><img src="icons/icon-192.png" alt="" width="76" height="76"><h1 id="gt">Daily Dose</h1><p>Take your meds. Grow your streak.</p></div>
+  <div class="gcard" id="gatebody" data-acct></div>
+  <p class="gfoot">Not medical advice. Follow your prescriber's instructions.</p>
+</section>
 
 <section class="view" id="v-today">
   <header class="hero band"><div class="wrap">
@@ -59,7 +65,7 @@
   <h1>Settings</h1>
   <div class="two" style="margin-top:16px">
     <div>
-      <div class="panel" id="acct"></div>
+      <div class="panel" id="acct" data-acct></div>
       <div class="panel">
         <h3>Calendar sync</h3>
         <p class="muted" style="margin:0 0 6px">Coming in a later version. Once connected, reminders can land before or after your meetings and appointments.</p>
