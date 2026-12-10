@@ -52,7 +52,7 @@ h3{font-family:Fredoka,Figtree,sans-serif;font-size:20px;margin:0 0 4px}
 .plan li{display:grid;grid-template-columns:5.2em minmax(0,1fr) auto;gap:14px;align-items:center;padding:14px 0;border-top:1px solid var(--line)}
 .plan .t{font:600 20px Fredoka,sans-serif;white-space:nowrap}
 .nm{font-weight:700}.why{font-size:14px;color:var(--mute)}
-.due{color:var(--fire);font-weight:700}.late{color:var(--warn);font-weight:700}
+.due{color:light-dark(#b04500,var(--fire));font-weight:700}.late{color:var(--warn);font-weight:700}
 .done .t{color:var(--leaf)}.done .nm{text-decoration:line-through;text-decoration-color:var(--leaf)}
 button,select,input,textarea{font:inherit;font-size:16px;color:inherit}
 .btn{min-height:44px;padding:0 18px;border-radius:12px;border:2px solid var(--leaf);background:var(--leaf);color:var(--onLeaf);font-weight:700;cursor:pointer;white-space:nowrap}

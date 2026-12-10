@@ -9,7 +9,7 @@ const fs = require('fs');
   await ctx.addInitScript(() => {
     navigator.mediaDevices.getUserMedia = async () => {
       const c = document.createElement('canvas'); c.width = 1280; c.height = 960; const x = c.getContext('2d');
-      const draw = () => { x.fillStyle = '#fff'; x.fillRect(0, 0, 1280, 960); const i = window.__camImg; if (i && i.complete) { const w = Math.min(1100, 560 * i.width / i.height), h = w * i.height / i.width; x.drawImage(i, (1280 - w) / 2, (960 - h) / 2, w, h); } requestAnimationFrame(draw); };
+      const draw = () => { x.fillStyle = '#fff'; x.fillRect(0, 0, 1280, 960); const i = window.__camImg; if (i && i.complete) { const w = Math.min(1100, 560 * i.width / i.height), h = w * i.height / i.width; const j = window.__shake ? (Math.random() - 0.5) * 400 : 0; x.drawImage(i, (1280 - w) / 2 + j, (960 - h) / 2 + j / 2, w, h); } requestAnimationFrame(draw); };
       draw(); return c.captureStream(15);
     };
   });
@@ -61,8 +61,8 @@ const fs = require('fs');
 
   // read label (no NDC)
   await setCam('flu.png');
-  await p.click('#sc-start'); await p.waitForSelector('#sc-read:not([hidden])'); await p.waitForTimeout(800);
-  await p.click('#sc-read'); await done();
+  await p.click('#sc-start'); await p.waitForSelector('#sc-cam:not([hidden])');
+  await done(); // reads the label on its own
   r = await rows(); console.log('label', r, await p.inputValue('#sc-q'));
   ok(r.length && /fluoxetine/i.test(r[0]) && r.length <= 4, 'label read → fluoxetine, few rows');
   ok(!r.some(x => /Rx|Prepack|Teva|Aurobindo/i.test(x)), 'no company names in rows');
@@ -78,8 +78,8 @@ const fs = require('fs');
   { // a misread label: "FLU0XETINE" (zero) and a strength fluoxetine doesn't come in
     const q0 = await p.inputValue('#sc-q');
     await setCam('flubad.png');
-    await p.click('#sc-start'); await p.waitForSelector('#sc-read:not([hidden])'); await p.waitForTimeout(800);
-    await p.click('#sc-read'); await done();
+    await p.click('#sc-start'); await p.waitForSelector('#sc-cam:not([hidden])');
+    await done(); // reads the label on its own
     const rb = await rows(); console.log('misread label', rb);
     ok(rb.length && /fluoxetine/i.test(rb[0]), 'misread name corrected → fluoxetine');
     await p.click('#sc-res [data-sc=pick] >> nth=0'); await p.waitForSelector('#form:not([hidden])', { timeout: 30000 });
@@ -92,6 +92,18 @@ const fs = require('fs');
     await p.click('#fcancel'); await p.click('#scanbtn'); await p.waitForTimeout(400); await p.fill('#sc-q', q0);
     await p.click('[data-sc=search]'); await done(); r = await rows();
   }
+  { // a moving camera never shows a wrong drug, and reads once it's held still
+    const q0 = await p.inputValue('#sc-q');
+    await setCam('flu.png'); await p.evaluate(() => { window.__shake = true; });
+    await p.click('#sc-start'); await p.waitForSelector('#sc-cam:not([hidden])');
+    await p.waitForTimeout(3000);
+    const during = await rows();
+    ok(during.every(x => /fluoxetine/i.test(x)), 'moving: no wrong drug shown (' + (during.length ? 'already read it' : 'still reading') + ')');
+    await p.evaluate(() => { window.__shake = false; }); const t1 = Date.now();
+    await done(); const rr = await rows();
+    ok(rr.length && /fluoxetine/i.test(rr[0]), `held still: reads on its own, ${((Date.now() - t1) / 1000).toFixed(1)}s after holding still`);
+    await p.fill('#sc-q', q0); await p.click('[data-sc=search]'); await done(); r = await rows();
+  }
   // search button gives the same top result
   const first = r[0];
   await p.click('[data-sc=search]'); await done();
@@ -99,8 +111,8 @@ const fs = require('fs');
 
   // read label with NDC
   await setCam('flundc.png');
-  await p.click('#sc-start'); await p.waitForSelector('#sc-read:not([hidden])'); await p.waitForTimeout(800);
-  await p.click('#sc-read'); await done();
+  await p.click('#sc-start'); await p.waitForSelector('#sc-cam:not([hidden])');
+  await done(); // reads the label on its own
   r = await rows(); console.log('label+ndc', r);
   ok(r.length === 1 && /fluoxetine 20 mg/i.test(r[0]), 'printed NDC → exact product');
 

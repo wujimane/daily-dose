@@ -285,12 +285,14 @@ async function readBarcode(canvas) {
   return text;
 }
 let ocrWorker = null;
+let ocrProgress = () => {};
 async function readText(canvas, progress) {
   await loadScript(abs('vendor/tesseract/tesseract.min.js'));
   if (!ocrWorker) ocrWorker = await Tesseract.createWorker('eng', 1, {
     workerPath: abs('vendor/tesseract/worker.min.js'), corePath: abs('vendor/tesseract/core'), langPath: abs('vendor/tesseract/lang'),
-    workerBlobURL: false, logger: m => { if (m.status === 'recognizing text') progress(Math.round(m.progress * 100)); },
+    workerBlobURL: false, logger: m => { if (m.status === 'recognizing text') ocrProgress(Math.round(m.progress * 100)); },
   });
+  ocrProgress = progress || (() => {});
   return (await ocrWorker.recognize(canvas)).data.text || '';
 }
 const STOP = new Set('take tablet tablets capsule capsules daily mouth once twice times every hours with without food water pharmacy refills refill quantity qty date rx only prescriber doctor generic substitute caution federal law prohibits transfer drug store patient expires discard after before bedtime morning evening store room temperature keep reach children directions orally each needed dose doses label warning may cause drowsiness alcohol avoid drinking manufacturer mfg ndc lot exp walgreens cvs walmart kroger rite aid costco target safeway publix'.split(' '));
@@ -341,13 +343,12 @@ function renderScan(query = '') {
   const ck = state.check;
   sheet(`<p class="rep-k">${ck ? 'Quick check' : m ? esc(m.name) : 'Add a med'}</p><h2 id="sc-t">${ck ? 'Can I take this?' : m ? 'Find its label' : 'Scan a medication'}</h2>
   ${ck ? '<p class="muted">Scan or search for something you\'re thinking of taking, like a pain reliever or allergy pill. We\'ll check its label against yours. Nothing is saved.</p>' : ''}
-  <div class="cam" id="sc-cam" hidden><video id="sc-v" playsinline muted autoplay></video><div class="cam-box"></div><p class="cam-hint" id="sc-hint" role="status">Point at a barcode or QR code, or tap Read the label</p></div>
+  <div class="cam" id="sc-cam" hidden><video id="sc-v" playsinline muted autoplay></video><div class="cam-box"></div><p class="cam-hint" id="sc-hint" role="status">Hold the label in view</p></div>
   <div class="acts" id="sc-camacts">
-    <button class="btn" data-sc="read" id="sc-read" hidden>Read the label</button>
     <button class="btn" data-sc="cam" id="sc-start">Open camera</button>
     <label class="btn ghost" for="sc-file" style="display:inline-flex;align-items:center;margin:0">Use a photo</label><input type="file" id="sc-file" accept="image/*" hidden>
   </div>
-  <p class="muted" style="margin-top:4px">On a pharmacy bottle, hold the label in view and tap <b>Read the label</b>. Barcodes and QR codes work when they carry the drug's code (most boxes from the drug maker do).</p>
+  <p class="muted" style="margin-top:4px">Hold the label steady with the drug's name and strength facing you. It reads on its own. Barcodes on a drug maker's box work too.</p>
   <label for="sc-q">Or search by name</label><div class="sc-search"><input id="sc-q" autocomplete="off" placeholder="${ck ? 'e.g. Advil' : 'e.g. sertraline'}" value="${esc(query || (m ? m.name : ''))}"><button class="btn ghost" data-sc="search">Search</button></div>
   <div id="sc-res">${results()}</div>
   <p class="sc-note">Nothing from the camera is saved or sent. Lookups go straight to the FDA's public drug database and include only the drug code or name.</p>`, m ? `data-sc="about" data-id="${esc(m.id)}"` : '');
@@ -468,17 +469,17 @@ async function startCam() {
   catch (e) { state.err = 'Camera access is off. Allow the camera for Daily Dose in Settings, or use a photo instead.'; update(); return; }
   if (!$('#sc-v')) { stream.getTracks().forEach(t => t.stop()); return; } // sheet closed meanwhile
   cam = { stream, timer: 0, lastHint: 0 };
-  v.srcObject = stream; box.hidden = false; $('#sc-start').hidden = true; $('#sc-read').hidden = false;
+  v.srcObject = stream; box.hidden = false; $('#sc-start').hidden = true;
   state.err = ''; state.results = []; update();
   await v.play().catch(() => {});
   await loadScript(abs('vendor/zxing.min.js')).catch(e => { state.err = e.message; update(); });
-  tick();
+  tick(); autoRead();
 }
 function stopCam() {
   if (!cam) return;
   clearTimeout(cam.timer); cam.stream.getTracks().forEach(t => t.stop()); cam = null;
   const box = $('#sc-cam'); if (box) box.hidden = true;
-  const st = $('#sc-start'), rd = $('#sc-read'); if (st) { st.hidden = false; st.textContent = 'Open camera again'; } if (rd) rd.hidden = true;
+  const st = $('#sc-start'); if (st) { st.hidden = false; st.textContent = 'Open camera again'; }
 }
 // The part of the video frame under the on-screen box (the video fills its frame with object-fit: cover).
 function frame(onlyBox) {
@@ -511,33 +512,40 @@ function tick() {
       navigator.vibrate?.(60); stopCam();
       run(async () => {
         const r = ndc ? await fromNdc(ndc) : q.list ? await fromNdc('', q.list) : (setQuery(q.name.toLowerCase()), await searchName(q.name.toLowerCase()));
-        if (!r.length) state.err = 'That code isn\'t in the FDA\'s database. Tap Scan again and try Read the label, or search by name.';
+        if (!r.length) state.err = 'That code isn\'t in the FDA\'s database. Open the camera again and hold the label in view, or search by name.';
         return r;
       });
       return;
     }
-    if (Date.now() - cam.lastHint > 3000) { cam.lastHint = Date.now(); hint(q?.host ? `That QR code links to ${q.host}, not the drug's code. Tap Read the label instead.` : 'That looks like the pharmacy\'s own code. Tap Read the label instead.'); }
+    if (Date.now() - cam.lastHint > 3000) { cam.lastHint = Date.now(); hint(q?.host ? `That QR code links to ${q.host}, not the drug. Reading the label instead…` : 'That\'s the pharmacy\'s own code. Reading the label instead…'); }
   }
   cam.timer = setTimeout(tick, 180);
 }
-async function readLabel() {
-  if (!cam) return;
-  // three frames a moment apart; read the first, and the others only if it isn't clear
-  const frames = [];
-  for (let i = 0; i < 3; i++) { const c = frame(false); if (c) frames.push(c); if (i < 2) await new Promise(r => setTimeout(r, 250)); }
-  stopCam(); if (!frames.length) return;
-  await run(async () => {
-    await names();
-    const reads = [];
-    for (let i = 0; i < frames.length; i++) {
-      const what = i ? `Checking it again (${i + 1} of 3)…` : 'Reading the label…';
-      setStatus(what);
-      reads.push(parseLabel(await readText(frames[i], pc => setStatus(`${what} ${pc}%`))));
-      if (i === 0 && sure(reads[0]) && frames.length === 1) break;
-      if (i === 1 && key(reads[0]) === key(reads[1]) && sure(reads[0])) break; // two reads agree
+// Pharmacy barcodes and QR codes rarely name the drug, so the label is read on its own while the camera is open:
+// a read every second or two (in the background, while barcodes are still checked), done once two reads agree,
+// so one blurry or misread frame can't decide it.
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+async function autoRead() {
+  const me = cam; if (!me) return;
+  const t0 = Date.now(), reads = []; let warned = 0;
+  const say = t => { if (Date.now() - me.lastHint > 3000) hint(t); }; // a barcode hint stays up for a moment
+  await names().catch(() => {}); await sleep(600);
+  while (cam === me) {
+    const c = frame(false); if (!c) { await sleep(300); continue; }
+    say(reads.length ? 'Reading the label… checking it again' : 'Reading the label… hold it steady');
+    const text = await readText(c).catch(() => ''); if (cam !== me) return;
+    const p = parseLabel(text); if (p.name || p.ndcs) reads.push(p);
+    const good = reads.filter(sure).slice(-5);
+    const agree = good.some((a, i) => good.some((b, j) => j > i && key(a) === key(b)));
+    if (agree || good.length >= 3) {
+      navigator.vibrate?.(60); stopCam();
+      run(async () => { setStatus('Looking it up…'); return fromParsed(vote(good)); });
+      return;
     }
-    return fromParsed(vote(reads));
-  });
+    const secs = (Date.now() - t0) / 1000;
+    if (secs > 60) { stopCam(); state.err = 'Couldn\'t read the label. Try again in brighter light, use a photo, or search by name.'; update(); return; }
+    if (secs > 15 && !warned) { warned = 1; me.lastHint = Date.now(); hint('Still reading… try more light, and turn the bottle so the drug name faces you.'); }
+  }
 }
 
 async function pick(i) {
@@ -650,7 +658,6 @@ document.addEventListener('click', e => {
   else if (a === 'pick') pick(+b.dataset.i);
   else if (a === 'cam') startCam();
   else if (a === 'about') { const id = b.dataset.id; stopCam(); about(id); }
-  else if (a === 'read') readLabel();
   else if (a === 'check') { stopCam(); open(null, true); }
   else if (a === 'sometimes' && checked) { const r = checked; close(); DD.openMedForm({ name: r.name, dose: r.dose, note: r.form, label: r.label, prn: true }); }
   else if (a === 'find') { open(b.dataset.id); const v = $('#sc-q').value.trim(); if (v) run(() => searchName(v)); }
