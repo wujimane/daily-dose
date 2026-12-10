@@ -127,16 +127,28 @@ function sentEnd(t, i) {
   }
   return -1;
 }
+const tidy = t => t.replace(/\(\s*\d+(\.\d+)*(\s*,\s*\d+(\.\d+)*)*\s*\)/g, '').replace(/\s+([.,;:])/g, '$1').replace(/\s{2,}/g, ' ');
+// a long sentence: start at the nearest heading or clause before the match ("…) Drugs that Interfere with…"), end near it
+function trimQuote(t, s, e, at, len) {
+  if (e - s <= 260) return t.slice(s, e).trim();
+  let a = Math.max(s, at - 150);
+  const w = t.slice(a, at), cut = [...w.matchAll(/(?:\)|:|;)\s+(?=[A-Z])/g)].pop();
+  if (cut) a += cut.index + cut[0].length; else if (a > s) a = t.indexOf(' ', a) + 1;
+  let b = Math.min(e, at + len + 160);
+  const nx = /\s(?=[A-Z][\w-]*(?:\s[\w-]+){0,6}:\s)/g; nx.lastIndex = at + len; const h = nx.exec(t); // the next "Heading:"
+  if (h && h.index < b) b = h.index;
+  if (b < e) { const sp = t.lastIndexOf(' ', b); if (sp > at + len) b = sp; }
+  return (a > s ? '…' : '') + t.slice(a, b).trim().replace(/[,;:]$/, '') + (b < e ? '…' : '');
+}
 function mention(text, who) {
+  text = tidy(text);
   const tries = [...who.names.map(n => [n, title(n), false]), ...who.kinds.flatMap(([, label, words]) => words.map(w => [w, label, true]))];
   for (const [word, said, kind] of tries) {
     const re = termRe(word); let m;
     while ((m = re.exec(text))) {
       const s = sentStart(text, m.index), e0 = sentEnd(text, m.index + m[0].length), e = e0 < 0 ? text.length : e0 + 1;
-      let quote = text.slice(s, e).replace(/\(\s*\d+(\.\d+)*(\s*,\s*\d+(\.\d+)*)*\s*\)/g, '').replace(/\s+([.,;:])/g, '$1').replace(/\s{2,}/g, ' ').trim();
-      if (NOT_A_WARNING.test(quote)) continue;
-      if (quote.length > 260) { const a = Math.max(0, m.index - s - 110); quote = (a ? '…' : '') + quote.slice(a, a + 240).trim() + '…'; }
-      return { said, word, quote, kind };
+      if (NOT_A_WARNING.test(text.slice(s, e))) continue;
+      return { said, word, quote: trimQuote(text, s, e, m.index, m[0].length), kind };
     }
   }
   return null;
@@ -223,7 +235,8 @@ async function byNames(words, text = '') {
     const name = title(isBrand ? brand : gen);
     const row = { name, generic: isBrand ? title(gen) : '', brand: isBrand, dose: '', form, eff: r.effective_time || '', label: labelFrom(r),
       score: (hit < 0 ? 99 : hit) - (low && low.includes(name.toLowerCase()) ? 50 : 0) + (/,| and /i.test(gen) ? 0.5 : 0) + (isBrand ? 0.2 : 0) + (form ? 0 : 0.1)
-      - (uniq.includes(name.toLowerCase()) ? 1 : 0) + 0.05 * (name.split(' ').length - 1) }; // "advil" → Advil before Junior Strength Advil
+      - (uniq.includes(name.toLowerCase()) ? 1 : 0) + 0.05 * (name.split(' ').length - 1)
+      + (/\b(infants?|child(ren)?'?s?|junior|jr|kids?|pediatric|baby)\b/i.test(name) ? 0.5 : 0) }; // adult products before children's // "advil" → Advil before Junior Strength Advil
     const had = groups.get(key);
     const g = x => x.label.guide ? 1 : 0; // prefer a label that has the patient Medication Guide
     if (!had || g(row) > g(had) || (g(row) === g(had) && row.eff > had.eff)) groups.set(key, row);
