@@ -12,7 +12,8 @@
     "test:refill": "node tests/refill.test.cjs",
     "test:schedule": "node tests/schedule.test.cjs",
     "test:family": "node tests/family.test.cjs",
-    "test:standalone": "node tests/standalone.test.cjs"
+    "test:standalone": "node tests/standalone.test.cjs",
+    "test:history": "node tests/history.test.cjs"
   },
   "dependencies": {
     "@simplewebauthn/server": "14.2.0"

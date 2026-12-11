@@ -128,6 +128,10 @@ function merge(local, remote) {
   for (const src of [remote.prnLog || {}, local.prnLog || {}]) for (const [d, ids] of Object.entries(src)) for (const [id, ts] of Object.entries(ids)) {
     const day = out.prnLog[d] = out.prnLog[d] || {}; day[id] = [...new Set([...(day[id] || []), ...ts])].sort((a, b) => a - b);
   }
+  out.prnN = {};
+  for (const src of [remote.prnN || {}, local.prnN || {}]) for (const [d, ids] of Object.entries(src)) for (const [id, c] of Object.entries(ids)) {
+    const day = out.prnN[d] = out.prnN[d] || {}; day[id] = Object.assign({}, day[id], c);
+  }
   for (const k of ['shares', 'following']) {
     const m = new Map();
     for (const x of [...(remote[k] || []), ...(local[k] || [])]) { const y = m.get(x.id); m.set(x.id, y && y.gone ? y : x); }
@@ -449,11 +453,11 @@ function showFollowed(id) {
     const status = (x, d, i) => x.k != null ? `<span class="fok">✓ Taken ${fmtM(x.k)}</span>` : i === 0 && s.atM <= x.e ? `<span>Due ${fmtM(x.s)}${x.e > x.s ? '–' + fmtM(x.e) : ''}</span>` : `<span class="fmiss">Not marked taken</span>`;
     s.days.forEach((d, i) => {
       if (!d.doses.length && !d.some.length) return;
-      if (i === 0) body += `<h3 class="fday">${esc(dayName(d.d, t))}</h3><ul class="flist">${d.doses.map(x => `<li><b>${esc(x.n)} ${esc(x.d)}</b>${status(x, d, i)}</li>`).join('')}${d.some.map(x => `<li><b>${esc(x.n)} ${esc(x.d)}</b><span>Took ${x.k.map(fmtM).join(', ')}</span></li>`).join('')}</ul>`;
+      if (i === 0) body += `<h3 class="fday">${esc(dayName(d.d, t))}</h3><ul class="flist">${d.doses.map(x => `<li><b>${esc(x.n)} ${esc(x.d)}</b>${status(x, d, i)}</li>`).join('')}${d.some.map(x => `<li><b>${esc(x.n)} ${esc(x.d)}</b><span>Took ${x.k.map((t, j) => (x.c && x.c[j] > 1 ? x.c[j] + ' at ' : '') + fmtM(t)).join(', ')}</span></li>`).join('')}</ul>`;
       else {
         if (i === 1) body += `<h3 class="fday">Earlier</h3><ul class="flist">`;
         const n = d.doses.length, k = d.doses.filter(x => x.k != null).length, miss = d.doses.filter(x => x.k == null);
-        body += `<li><b>${esc(dayName(d.d, t))}</b><span class="${k < n ? 'fmiss' : 'fok'}">${n ? (k === n ? `All ${n} taken` : `${k} of ${n} taken · missed ${esc(miss.map(x => x.n).join(', '))}`) : ''}${d.some.length ? `${n ? ' · ' : ''}${esc(d.some.map(x => x.n + ' ×' + x.k.length).join(', '))}` : ''}</span></li>`;
+        body += `<li><b>${esc(dayName(d.d, t))}</b><span class="${k < n ? 'fmiss' : 'fok'}">${n ? (k === n ? `All ${n} taken` : `${k} of ${n} taken · missed ${esc(miss.map(x => x.n).join(', '))}`) : ''}${d.some.length ? `${n ? ' · ' : ''}${esc(d.some.map(x => x.n + ' ×' + (x.c ? x.c.reduce((a, b) => a + b, 0) : x.k.length)).join(', '))}` : ''}</span></li>`;
       }
     });
     if (s.days.length > 1) body += '</ul>';

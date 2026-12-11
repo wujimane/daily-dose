@@ -31,6 +31,7 @@ With `npm run dev` running in another terminal:
 - `npm run test:check`: "Can I take this?" (Advil against fluoxetine and lisinopril, real FDA data) and the Sometimes I take list.
 - `npm run test:refill`: supply counting, the Today warning, a refill, and old doses folded into the count.
 - `npm run test:schedule`: every other day, weekly and tapering schedules, supply by schedule, and off days not breaking the streak.
+- `npm run test:history`: Garden's Day by day (log a forgotten dose or undo one on a past day; streak, freezes and garden recalculate) and how many for Sometimes I take.
 - `npm run test:family`: family sharing between two accounts (request, matching number, approve, encrypted summary, stop sharing, decline).
 - `npm run test:standalone`: as a Home Screen app, switching screens doesn't change the URL (which would make iPhone ask for the camera again).
 

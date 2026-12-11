@@ -5,7 +5,7 @@ const KEY = 'dailydose.v1';
 const MILES = [3, 7, 14, 30, 60, 100, 365];
 const STAGES = [[0,'Seed'],[1,'Sprout'],[3,'Seedling'],[7,'Young plant'],[14,'Leafy'],[30,'Budding'],[60,'Blooming'],[100,'Full bloom']];
 const MSGS = ['Quick one: {n}. Ten seconds, then back to it.','Your plant is thirsty. {n}?','Before you forget: {n}.','Day {d} of your streak is waiting on {n}.','{n} time. Tap Taken when it\'s done.','Small win available: {n}.'];
-const FRESH = () => ({ v: 1, meds: [], medsAt: 0, log: {}, days: {}, repSeen: '', yearSeen: '', streak: 0, best: 0, freezes: 0, hist: [], lastEval: null, follow: 30, celebrated: '', prnLog: {}, shares: [], following: [] });
+const FRESH = () => ({ v: 1, meds: [], medsAt: 0, log: {}, days: {}, repSeen: '', yearSeen: '', streak: 0, best: 0, freezes: 0, hist: [], lastEval: null, follow: 30, celebrated: '', prnLog: {}, prnN: {}, shares: [], following: [] });
 
 const $ = s => document.querySelector(s);
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -96,9 +96,7 @@ function rollover() {
   }
   S.hist = S.hist.slice(-120);
   settleSupply();
-  const cut = addDays(t, -90);
-  for (const d of Object.keys(S.log)) if (d < cut) delete S.log[d];
-  for (const d of Object.keys(S.prnLog || {})) if (d < cut) delete S.prnLog[d];
+  // The dose log is kept for good (a few bytes a dose), so any past day can be fixed in Garden → Day by day.
 }
 
 // ---- plant picture ----
@@ -156,7 +154,7 @@ const perOn = (m, k) => (onDay(m, k) || {}).n || (m.supply && m.supply.per) || 1
 function usedSince(m, at, until = Infinity) {
   let n = 0;
   const hit = t => { const x = t; return x > at && x <= until; };
-  if (m.prn) { for (const [k, ids] of Object.entries(S.prnLog || {})) for (const t of ids[m.id] || []) if (hit(msAt(k, t))) n += perOn(m, k); }
+  if (m.prn) { for (const [k, ids] of Object.entries(S.prnLog || {})) for (const t of ids[m.id] || []) if (hit(msAt(k, t))) n += cnt(k, m.id, t); }
   else for (const [k, lg] of Object.entries(S.log)) for (const [key, t] of Object.entries(lg)) if (t != null && key.startsWith(m.id + '-') && hit(msAt(k, t))) n += perOn(m, k);
   return n;
 }
@@ -262,27 +260,130 @@ function renderMeds() {
   $('#meds').innerHTML = daily.map(m => `<div class="med" data-id="${esc(m.id)}"><div><b>${esc(m.name)} ${esc(m.sch && m.sch.t === 'taper' ? (onDay(m, today()) || { dose: m.dose }).dose : m.dose)}</b><p class="muted">${m.w.map(w => fmt(toM(w.s)) + (m.vary ? '–' + fmt(toM(w.e)) : '')).join(', ')} · ${m.sch ? esc(schedText(m)) : m.vary ? 'varies daily' : 'same time daily'}${m.note ? ' · ' + esc(m.note) : ''}</p>${sup(m)}${flag(m)}</div><span class="medb">${about(m)}<button class="btn ghost small" data-e="${esc(m.id)}">Edit</button></span></div>`).join('')
     + (some.length ? `<h2 class="medh">Sometimes I take</h2><p class="muted" style="margin:2px 0 0">No reminders, and they don't count toward your streak.</p>` + some.map(m => {
       const last = lastTook(m.id), recent = last && Date.now() - last.at < 15 * 60000;
-      return `<div class="med" data-id="${esc(m.id)}"><div><b>${esc(m.name)} ${esc(m.dose)}</b><p class="muted">${last ? 'Last taken ' + esc(last.text) : 'None logged yet'}${m.note ? ' · ' + esc(m.note) : ''}</p>${sup(m)}${flag(m)}</div><span class="medb">${recent ? `<button class="btn ghost small" data-untook="${esc(m.id)}" aria-label="Undo taking ${esc(m.name)}">Undo</button>` : `<button class="btn small" data-took="${esc(m.id)}" aria-label="Took one ${esc(m.name)}">Took one</button>`}<button class="btn ghost small" data-e="${esc(m.id)}">Edit</button></span></div>`;
+      const u = usual(m.id);
+      const pick = recent ? `<div class="cnt" role="group" aria-label="How many ${esc(m.name)} did you take?"><span>How many?</span>${[1, 2, 3, 4, 5, 6].map(n => `<button type="button" data-cnt="${esc(m.id)}" data-n="${n}" aria-pressed="${n === last.n}">${n}</button>`).join('')}</div>` : '';
+      return `<div class="med" data-id="${esc(m.id)}"><div><b>${esc(m.name)} ${esc(m.dose)}</b><p class="muted">${last ? 'Last taken ' + esc(last.text) : 'None logged yet'}${m.note ? ' · ' + esc(m.note) : ''}</p>${sup(m)}${flag(m)}</div><span class="medb">${recent ? `<button class="btn ghost small" data-untook="${esc(m.id)}" aria-label="Undo taking ${esc(m.name)}">Undo</button>` : `<button class="btn small" data-took="${esc(m.id)}" aria-label="Took ${u} ${esc(m.name)}">Took ${u}</button>`}<button class="btn ghost small" data-e="${esc(m.id)}">Edit</button></span>${pick}</div>`;
     }).join('') : '')
     || '<div class="empty" style="margin-top:0"><h3>No meds yet</h3><p class="muted" style="margin:0">Scan a bottle or add one by hand to get started.</p></div>';
 }
 // ---- Sometimes I take: a simple log of when you took one, so you can space them out ----
+// prnLog[day][id] = [minute, …]; prnN[day][id][minute] = how many were taken then, when more than 1.
+const cnt = (d, id, mm) => ((((S.prnN || {})[d] || {})[id] || {})[mm]) || 1;
+function setCnt(d, id, mm, n) {
+  S.prnN = S.prnN || {}; const day = S.prnN[d] = S.prnN[d] || {}, x = day[id] = day[id] || {};
+  if (n > 1) x[mm] = n; else delete x[mm];
+  if (!Object.keys(x).length) delete day[id]; if (!Object.keys(day).length) delete S.prnN[d];
+}
+const fmtCount = (n, mm) => (n > 1 ? n + ' at ' : '') + fmt(mm);
 function lastTook(id) {
   const days = Object.keys(S.prnLog || {}).sort().reverse();
   for (const d of days) {
     const ts = (S.prnLog[d][id] || []); if (!ts.length) continue;
-    const mm = Math.max(...ts), at = parseKey(d).getTime() + mm * 60000, t = today();
+    const mm = Math.max(...ts), n = cnt(d, id, mm), at = parseKey(d).getTime() + mm * 60000, t = today();
     const when = d === t ? 'today' : d === addDays(t, -1) ? 'yesterday' : parseKey(d).toLocaleDateString(undefined, { month: 'short', day: 'numeric' });
-    const ago = d === t ? Math.floor((nowM() - mm) / 60) : -1;
-    return { at, text: `${fmt(mm)} ${when}${ago >= 1 ? ` (${ago} h ago)` : ''}${d === t && ts.length > 1 ? ` · ${ts.length} today` : ''}` };
+    const ago = d === t ? Math.floor((nowM() - mm) / 60) : -1, total = ts.reduce((a, x) => a + cnt(d, id, x), 0);
+    return { d, mm, n, at, text: `${fmtCount(n, mm)} ${when}${ago >= 1 ? ` (${ago} h ago)` : ''}${d === t && total > n ? ` · ${total} today` : ''}` };
   }
   return null;
 }
+// How many you usually take: the count you used last time (1 to start).
+const usual = id => { const l = lastTook(id); return l ? l.n : 1; };
 function took(id, undo) {
   const t = today(); S.prnLog = S.prnLog || {}; const day = S.prnLog[t] = S.prnLog[t] || {};
-  if (undo) { const a = day[id] || []; a.splice(a.indexOf(Math.max(...a)), 1); if (!a.length) delete day[id]; }
-  else (day[id] = day[id] || []).push(nowM());
-  save(); renderMeds(); toast(undo ? 'Removed.' : 'Logged. Undo is there for 15 minutes.');
+  if (undo) { const a = day[id] || [], mm = Math.max(...a); a.splice(a.indexOf(mm), 1); setCnt(t, id, mm, 1); if (!a.length) delete day[id]; }
+  else {
+    const n = usual(id), mm = nowM(), a = day[id] = day[id] || [];
+    if (a.includes(mm)) setCnt(t, id, mm, cnt(t, id, mm) + n); else { a.push(mm); setCnt(t, id, mm, n); }
+  }
+  save(); renderMeds(); toast(undo ? 'Removed.' : 'Logged. Change how many, or undo, for 15 minutes.');
+}
+function setTook(id, n) {
+  const l = lastTook(id); if (!l) return;
+  setCnt(l.d, id, l.mm, n); save(); renderMeds();
+  const b = document.querySelector(`[data-cnt="${CSS.escape(id)}"][data-n="${n}"]`); if (b) b.focus();
+}
+// ---- Day by day (Garden): go back to any day, log a dose you forgot to tap or undo a wrong tap ----
+// Settled days then get their result worked out again, and the streak, freezes and garden follow.
+const replay = () => {
+  const ks = Object.keys(S.days).filter(d => d <= S.lastEval).sort();
+  let streak = 0, fr = 0, best = 0, broke = false; const rs = {};
+  for (const d of ks) {
+    const x = S.days[d]; if (!x.r) continue;
+    if (x.r === 'd') { streak++; if (streak % 7 === 0 && fr < 2) fr++; rs[d] = 'd'; }
+    else if (fr > 0 && streak > 0) { fr--; rs[d] = 'f'; }
+    else { streak = 0; broke = true; rs[d] = 'm'; }
+    best = Math.max(best, streak);
+  }
+  return { streak, fr, best, broke, rs };
+};
+function resettle(k) {
+  if (k > (S.lastEval || '')) return;            // today (or later): nothing settled yet
+  const before = replay(), ds = dosesFor(k), lg = S.log[k] || {};
+  if (!ds.length) { delete S.days[k]; }
+  else S.days[k] = { r: isDone(k) ? 'd' : 'x', n: ds.length, o: ds.filter(x => lg[x.key] != null && lg[x.key] <= x.e + 60).length };
+  const after = replay();
+  for (const [d, r] of Object.entries(after.rs)) S.days[d].r = r;
+  // History older than what's kept can't be replayed: carry over the part of the streak from before it.
+  S.streak = after.broke ? after.streak : after.streak + Math.max(0, S.streak - before.streak);
+  S.freezes = Math.max(0, Math.min(2, after.fr + (S.freezes - before.fr)));
+  S.best = Math.max(S.best, S.streak);
+  S.hist = Object.keys(S.days).filter(d => d <= S.lastEval && S.days[d].r).sort().slice(-120).map(d => ({ d, r: S.days[d].r }));
+}
+let daysShown = 30;
+const longDay = k => parseKey(k).toLocaleDateString(undefined, { weekday: 'long', month: 'long', day: 'numeric', year: parseKey(k).getFullYear() === new Date().getFullYear() ? undefined : 'numeric' });
+const shortDay = k => parseKey(k).toLocaleDateString(undefined, { weekday: 'short', month: 'short', day: 'numeric' });
+function firstDay() { return [...S.meds.map(m => m.added), ...Object.keys(S.days), ...Object.keys(S.log), ...Object.keys(S.prnLog || {})].filter(Boolean).sort()[0] || today(); }
+function someOn(k) { const pl = (S.prnLog || {})[k] || {}; return Object.entries(pl).flatMap(([id, ts]) => ts.map(mm => ({ id, mm, n: cnt(k, id, mm), m: S.meds.find(x => x.id === id) }))).filter(x => x.m).sort((a, b) => a.mm - b.mm); }
+function renderDays() {
+  const el = $('#g-days'); if (!el) return;
+  const t = today(), first = firstDay(); let k = t, i = 0, h = '';
+  for (; k >= first && i < daysShown; k = addDays(k, -1), i++) {
+    const ds = dosesFor(k), lg = S.log[k] || {}, tk = ds.filter(x => lg[x.key] != null).length, so = someOn(k), r = S.days[k] && S.days[k].r;
+    if (!ds.length && !so.length) continue;
+    const st = ds.length ? (tk === ds.length ? `All ${ds.length} taken` : `${tk} of ${ds.length} taken`) + (r === 'f' ? ' · freeze used' : '') : '';
+    const sm = so.length ? so.reduce((a, x) => a + x.n, 0) + ' sometimes' : '';
+    h += `<button class="dayrow ${!ds.length || tk === ds.length ? 'ok' : k === t ? '' : r === 'f' ? 'frz' : 'miss'}" data-day="${k}"><span class="dd">${k === t ? 'Today' : esc(shortDay(k))}</span><span class="ds">${esc([st, sm].filter(Boolean).join(' · '))}</span><span class="chev" aria-hidden="true">›</span></button>`;
+  }
+  el.innerHTML = h || '<p class="muted" style="margin:0">Your days will show up here once you add a med.</p>';
+  $('#g-more').hidden = k < first;
+}
+$('#g-more').onclick = () => { daysShown += 30; renderDays(); };
+$('#g-days').addEventListener('click', e => { const b = e.target.closest('[data-day]'); if (b) openDay(b.dataset.day); });
+const hhmm = m => String(Math.floor(m / 60)).padStart(2, '0') + ':' + String(m % 60).padStart(2, '0');
+function openDay(k, note) {
+  const el = $('#rep'), t = today(), ds = dosesFor(k), lg = S.log[k] || {}, so = someOn(k), prn = S.meds.filter(m => m.prn);
+  const doses = ds.map(x => { const tk = lg[x.key]; return `<li><div><b>${esc(x.m.name)} ${esc(x.dose)}</b><span>${x.e > x.s ? fmt(x.s) + '–' + fmt(x.e) : fmt(x.t)}</span></div><div class="dctl">${tk != null
+    ? `<label class="sr" for="dt-${esc(x.key)}">Time taken, ${esc(x.m.name)}</label><input type="time" id="dt-${esc(x.key)}" data-dt="${esc(x.key)}" value="${hhmm(tk)}"><button class="btn ghost small" type="button" data-dun="${esc(x.key)}" aria-label="Not taken: ${esc(x.m.name)}">Undo</button>`
+    : `<button class="btn small" type="button" data-dtake="${esc(x.key)}" data-t="${x.t}" aria-label="Taken: ${esc(x.m.name)}">Taken</button>`}</div></li>`; }).join('');
+  const some = so.map(x => `<li><div><b>${esc(x.m.name)} ${esc(x.m.dose)}</b><span>${x.n > 1 ? x.n + ' taken' : '1 taken'}</span></div><div class="dctl"><span>${fmt(x.mm)}</span><button class="btn ghost small" type="button" data-drm="${esc(x.id)}" data-mm="${x.mm}" aria-label="Remove ${esc(x.m.name)} at ${fmt(x.mm)}">Remove</button></div></li>`).join('');
+  const add = prn.length ? `<div class="dadd"><div><label for="dmed">Med</label><select id="dmed">${prn.map(m => `<option value="${esc(m.id)}">${esc(m.name)} ${esc(m.dose)}</option>`).join('')}</select></div><div class="row"><div><label for="dtime">Time</label><input type="time" id="dtime" value="12:00"></div><div><label for="dn">How many</label><select id="dn">${[1, 2, 3, 4, 5, 6].map(n => `<option>${n}</option>`).join('')}</select></div></div><button class="btn small" type="button" data-dadd>Add</button></div>` : '';
+  el.innerHTML = `${sheetBar('id="rep-x"')}<div class="sheet" role="dialog" aria-modal="true" aria-labelledby="rep-t"><p class="rep-k">Day by day</p><h2 id="rep-t">${esc(k === t ? 'Today' : longDay(k))}</h2>
+    <p class="muted">${k === t ? 'Tap Taken for anything you took today.' : 'Forgot to tap Taken? Mark it here with the time you took it. Your streak and garden update to match.'}</p>
+    ${note ? `<p class="dnote" role="status">${esc(note)}</p>` : ''}
+    ${ds.length ? `<h3 class="fday">Scheduled</h3><ul class="flist dlist">${doses}</ul>` : ''}
+    ${so.length || prn.length ? `<h3 class="fday">Sometimes I take</h3>${so.length ? `<ul class="flist dlist">${some}</ul>` : '<p class="muted">None logged this day.</p>'}${add}` : ''}</div>`;
+  const first = !el.hidden ? null : true;
+  el.hidden = false; document.body.classList.add('noscroll'); if (first) { el.scrollTop = 0; $('#rep-x').focus(); }
+  const close = () => { el.hidden = true; el.innerHTML = ''; el.onclick = el.onchange = null; document.body.classList.remove('noscroll'); render(); };
+  $('#rep-x').onclick = close; el.onkeydown = e => { if (e.key === 'Escape') close(); };
+  const done = (msg, focus) => {
+    if (k <= (S.lastEval || '')) resettle(k);
+    save(); openDay(k, msg + (k <= (S.lastEval || '') ? ` Streak: ${S.streak} day${S.streak === 1 ? '' : 's'}.` : ''));
+    const f = focus && el.querySelector(focus); if (f) f.focus();
+  };
+  el.onclick = e => {
+    const tk = e.target.closest('[data-dtake]'), un = e.target.closest('[data-dun]'), rm = e.target.closest('[data-drm]'), ad = e.target.closest('[data-dadd]');
+    if (tk) { (S.log[k] = S.log[k] || {})[tk.dataset.dtake] = +tk.dataset.t; done('Marked taken.', `[data-dt="${CSS.escape(tk.dataset.dtake)}"]`); }
+    else if (un) { delete (S.log[k] || {})[un.dataset.dun]; if (S.log[k] && !Object.keys(S.log[k]).length) delete S.log[k]; done('Marked not taken.', `[data-dtake="${CSS.escape(un.dataset.dun)}"]`); }
+    else if (rm) { const id = rm.dataset.drm, mm = +rm.dataset.mm, a = S.prnLog[k][id]; a.splice(a.indexOf(mm), 1); setCnt(k, id, mm, 1); if (!a.length) delete S.prnLog[k][id]; done('Removed.'); }
+    else if (ad) {
+      const id = $('#dmed').value, mm = toM($('#dtime').value || '12:00'), n = +$('#dn').value;
+      S.prnLog = S.prnLog || {}; const a = ((S.prnLog[k] = S.prnLog[k] || {})[id] = S.prnLog[k][id] || []);
+      if (a.includes(mm)) setCnt(k, id, mm, cnt(k, id, mm) + n); else { a.push(mm); a.sort((x, y) => x - y); setCnt(k, id, mm, n); }
+      done('Added.');
+    }
+  };
+  el.onchange = e => { const i = e.target.closest('[data-dt]'); if (i && i.value) { S.log[k][i.dataset.dt] = toM(i.value); done('Time saved.', `[data-dt="${CSS.escape(i.dataset.dt)}"]`); } };
 }
 let editing = null, formLabel = null, formSupply = null;
 function openForm(id, prefill) {
@@ -422,6 +523,7 @@ function toast(msg) {
 $('#plan').addEventListener('click', e => { const b = e.target.closest('[data-k]'); if (b) takeToggle(b.dataset.k); });
 $('#meds').addEventListener('click', e => {
   const b = e.target.closest('[data-e]'); if (b) return openForm(b.dataset.e);
+  const c = e.target.closest('[data-cnt]'); if (c) return setTook(c.dataset.cnt, +c.dataset.n);
   const tk = e.target.closest('[data-took]'), un = e.target.closest('[data-untook]');
   if (tk || un) return took((tk || un).dataset.took || un.dataset.untook, !!un);
   const i = e.target.closest('[data-info]') || e.target.closest('.med[data-id]'); // tapping a med shows its info
@@ -461,7 +563,7 @@ function route() {
   window.scrollTo(0, 0);
 }
 const curView = () => ['today', 'garden', 'meds', 'settings'].find(v => !$('#v-' + v).hidden) || 'today';
-function render(v = curView()) { if (v === 'today') renderToday(); else if (v === 'garden') { if (window.DDGarden) DDGarden.render(); } else if (v === 'meds') renderMeds(); else renderSettings(); }
+function render(v = curView()) { if (v === 'today') renderToday(); else if (v === 'garden') { if (window.DDGarden) DDGarden.render(); renderDays(); } else if (v === 'meds') renderMeds(); else renderSettings(); }
 window.addEventListener('hashchange', route);
 
 // Re-check when the app comes back to the front (it may be a new day).
@@ -488,11 +590,11 @@ window.DD = {
       const k = addDays(t, -i), lg = S.log[k] || {}, pl = (S.prnLog || {})[k] || {};
       days.push({ d: k,
         doses: dosesFor(k).map(x => ({ n: x.m.name, d: x.dose, s: x.s, e: x.e, t: x.t, k: lg[x.key] ?? null })),
-        some: S.meds.filter(m => m.prn && (pl[m.id] || []).length).map(m => ({ n: m.name, d: m.dose, k: pl[m.id] })) });
+        some: S.meds.filter(m => m.prn && (pl[m.id] || []).length).map(m => ({ n: m.name, d: m.dose, k: pl[m.id], c: pl[m.id].map(mm => cnt(k, m.id, mm)) })) });
     }
     return { v: 1, at: Date.now(), atM: nowM(), streak: S.streak + (isDone(t) ? 1 : 0), days };
   },
-  _test: { onDay: (m, k) => onDay(m, k), schedText: (m, k) => schedText(m, k), dosesFor: k => dosesFor(k).map(x => ({ key: x.key, dose: x.dose })), supplyOf: id => supplyOf(S.meds.find(m => m.id === id)), addDays, today },
+  _test: { lastTook: id => lastTook(id), onDay: (m, k) => onDay(m, k), schedText: (m, k) => schedText(m, k), dosesFor: k => dosesFor(k).map(x => ({ key: x.key, dose: x.dose })), supplyOf: id => supplyOf(S.meds.find(m => m.id === id)), addDays, today },
   openMedForm(prefill) { if (curView() !== 'meds') go('meds'); setTimeout(() => openForm(null, prefill), 60); },
   setLabel(id, label) { const m = S.meds.find(x => x.id === id); if (!m) return; m.label = label; S.medsAt = Date.now(); save(); if (curView() === 'meds') renderMeds(); },
 };

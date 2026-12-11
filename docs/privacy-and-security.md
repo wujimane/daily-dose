@@ -42,6 +42,10 @@
 - Pills left, refills left and fill size are stored with the med, inside the encrypted data. The count drops as doses are tapped and is worked out on the device. The warning shows on Today about a week before running out.
 - Reading a pharmacy label fills in QTY and REFILLS from the photo, on the device. Nothing about the supply is sent to the pharmacy, the FDA or Daily Dose's server.
 
+## Dose history
+- The dose log (which dose was tapped, at what minute) is now kept for good instead of 90 days, inside the encrypted data, so any past day can be fixed in Garden → Day by day. It's a few bytes a dose.
+- "Sometimes I take" entries keep how many were taken (1 to 6) next to the time, also encrypted. Supply counts drop by that number.
+
 ## Family sharing
 - A caregiver needs their own account. They ask to follow you by your email; your phone shows who is asking and a 6-digit number that must match theirs (same ECDH exchange as approving a new device), and you approve or decline. Requests expire after 10 minutes; an unknown email gets no hint either way.
 - On approval your phone makes a separate random share key for that person and sends it to them encrypted to their request key. They never get your data key, so they can't read or change anything else.

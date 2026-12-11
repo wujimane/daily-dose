@@ -80,7 +80,7 @@ const audit = () => {
     await p.click('[data-sc=sometimes]'); await p.waitForSelector('#form:not([hidden])'); await check('sometimes form');
     await p.click('#form [type=submit]'); await p.waitForTimeout(300); await check('meds with sometimes');
     await p.click('[data-took]'); await p.waitForTimeout(300); await check('sometimes took one');
-    await p.goto(BASE + '/#garden'); await check('garden');
+    await p.goto(BASE + '/#garden'); await check('garden'); if (await p.$('#g-days [data-day]')) { await p.click('#g-days [data-day]'); await p.waitForSelector('#rep:not([hidden])'); await check('day by day sheet'); await p.click('#rep-x'); }
     await p.goto(BASE + '/#settings'); await check('settings'); await p.click('#family [data-a=follow]'); await check('settings follow someone'); await p.click('#family [data-a=famback]');
     if (process.env.BASE) await p.evaluate(async () => fetch('/api/account', { method: 'DELETE' }));
     console.log(width, scheme, 'errors', errs);
