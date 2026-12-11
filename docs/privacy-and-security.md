@@ -51,7 +51,7 @@
 
 ## Camera permission
 - The camera is only used while the scanner is open, and frames never leave the phone.
-- On iPhone, a Home Screen web app can't keep the camera permission for good: iOS asks again after the app is restarted (and, before this fix, every time the app changed its URL). The app now switches screens without changing the URL when it runs from the Home Screen, so it asks once per launch. Apps from the App Store can keep it; web apps can't, as of iOS 18.
+- On iPhone, a Home Screen web app can't keep the camera permission for good: iOS asks again after the app is restarted (and, before this fix, every time the app changed its URL). The app now switches screens without changing the URL when it runs from the Home Screen, so it asks once per launch. Apple hasn't offered a way for web apps to keep it (see WebKit bug 215884); App Store apps can.
 
 ## Planned: private reminders
 
