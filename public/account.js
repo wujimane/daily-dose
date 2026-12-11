@@ -128,6 +128,11 @@ function merge(local, remote) {
   for (const src of [remote.prnLog || {}, local.prnLog || {}]) for (const [d, ids] of Object.entries(src)) for (const [id, ts] of Object.entries(ids)) {
     const day = out.prnLog[d] = out.prnLog[d] || {}; day[id] = [...new Set([...(day[id] || []), ...ts])].sort((a, b) => a - b);
   }
+  for (const k of ['shares', 'following']) {
+    const m = new Map();
+    for (const x of [...(remote[k] || []), ...(local[k] || [])]) { const y = m.get(x.id); m.set(x.id, y && y.gone ? y : x); }
+    out[k] = [...m.values()];
+  }
   out.celebrated = [local.celebrated || '', remote.celebrated || ''].sort().pop();
   out.days = Object.assign({}, remote.days || {}, local.days || {}, base.days || {});
   for (const k of ['repSeen', 'yearSeen']) out[k] = [local[k] || '', remote[k] || ''].sort().pop();
@@ -158,7 +163,7 @@ async function sync() {
   if (!acct.signedIn || !dek || !navigator.onLine) return;
   if (syncing) return syncing;
   syncing = (async () => {
-    try { await pull(); await push(); acct.lastSync = Date.now(); msg = ''; }
+    try { await pull(); await push(); acct.lastSync = Date.now(); msg = ''; publishShares(); refreshFollowing(); }
     catch (e) {
       if (e.status === 401) { acct.signedIn = false; msg = 'You were signed out. Sign in again to keep syncing.'; }
       else msg = 'Last sync failed. It will retry automatically.';
@@ -325,8 +330,162 @@ async function deleteAccount() {
   await clearLocal(); msg = 'Account deleted. Everything stored on our server is gone. Your data on this device is untouched.';
 }
 async function clearLocal() {
+  for (const k in seen) delete seen[k]; famView = ''; follow = null;
   acct = { signedIn: false, version: 0, credId: null, lastSync: null, email: '' }; dek = null; pendingRk = null; view = ''; locked = false; info = {}; pairing = null; onboarding = false;
   await Promise.all([DDStore.del('dek'), DDStore.del('pendingRk'), saveAcct()]).catch(() => {});
+}
+
+// ---- family sharing ----
+// Someone you trust (with their own account) asks to follow you. You approve on your phone, after checking the
+// same number shows on both, like approving a new device. Your phone then gives them a separate share key (never
+// your data key) and uploads a small summary encrypted with it: med names, doses and times for the last 14 days,
+// and whether each was taken. They can't see anything else or change anything. Either of you can end it.
+const shareKey = k => crypto.subtle.importKey('raw', unb64u(k), 'AES-GCM', false, ['encrypt', 'decrypt']);
+const live = k => ((window.DD && DD.get()[k]) || []).filter(x => !x.gone);
+const published = {};          // share id → { body, t } last uploaded from this device
+async function publishShares(force) {
+  if (!acct.signedIn || !dek || !navigator.onLine || !window.DD) return;
+  const sh = live('shares'); if (!sh.length) return;
+  const snap = DD.snapshot(), body = JSON.stringify(snap.days) + snap.streak;
+  for (const x of sh) {
+    const p = published[x.id];
+    if (!force && p && p.body === body && Date.now() - p.t < 30 * 60e3) continue; // unchanged: refresh "updated" every half hour
+    try { await api('PUT', '/api/share/data', { id: x.id, data: await seal(await shareKey(x.key), te.encode(JSON.stringify(snap))) }); published[x.id] = { body, t: Date.now() }; }
+    catch (e) { if (e.status === 404) drop('shares', x.id); }
+  }
+}
+function drop(k, id) { DD.update(S => { S[k] = (S[k] || []).map(x => x.id === id ? { id, gone: true } : x); }); }
+// On the owner's phone: someone asked to follow.
+const shareAnswered = new Set();
+async function checkShareRequests() {
+  if (!acct.signedIn || !dek || asking || locked || document.hidden) return;
+  let r; try { r = await api('GET', '/api/share/pending'); } catch (e) { return; }
+  const req = (r.requests || []).find(x => !shareAnswered.has(x.id));
+  if (!req) return;
+  asking = true;
+  const code = await matchCode(req.pub);
+  const dlg = document.createElement('div');
+  dlg.className = 'dlg on'; dlg.setAttribute('role', 'dialog'); dlg.setAttribute('aria-modal', 'true');
+  dlg.innerHTML = `<div class="box"><h2>Share your doses?</h2><p class="muted"><b>${esc(req.email)}</b> is asking to see whether you've taken your doses: your med names, doses and times for the last 14 days. They can't change anything, and you can stop sharing any time in Settings. Only approve if you know them and their phone shows this number:</p><p class="mcode">${esc(code)}</p><div class="acts" style="justify-content:center"><button class="btn" data-x="yes">Share</button><button class="btn ghost" data-x="no">Decline</button></div></div>`;
+  document.body.appendChild(dlg);
+  dlg.querySelector('[data-x=no]').focus();
+  const yes = await new Promise(res => dlg.addEventListener('click', e => { const b = e.target.closest('[data-x]'); if (b) res(b.dataset.x === 'yes'); }));
+  dlg.remove(); shareAnswered.add(req.id);
+  try {
+    if (yes) {
+      const sk = rand(32), kp = await crypto.subtle.generateKey(ECDH, true, ['deriveBits']);
+      const epub = b64u(await crypto.subtle.exportKey('raw', kp.publicKey));
+      await api('POST', '/api/share/answer', { id: req.id, approve: true, epub, wrap: await wrapStr(await ecdhKey(kp.privateKey, req.pub), sk) });
+      DD.update(S => { S.shares = (S.shares || []).concat({ id: req.id, email: req.email, key: b64u(sk), at: Date.now() }); });
+      await publishShares(true);
+      DD.toast('Sharing with ' + req.email + '.');
+    } else { await api('POST', '/api/share/answer', { id: req.id, approve: false }); DD.toast('Request declined.'); }
+  } catch (e) { DD.toast(e.message); }
+  asking = false; render();
+}
+// On the caregiver's phone: ask to follow someone, then wait for them to approve.
+let famView = '', famMsg = '', follow = null;   // follow: { id, token, priv, code, email, label } while waiting
+const seen = {};                                  // share id → { snap, updated } or { err }
+async function followStart() {
+  const e = ($('#fem')?.value || '').trim(), label = ($('#flabel')?.value || '').trim().slice(0, 40);
+  if (!e) { famMsg = 'Enter their email address.'; return; }
+  if (e.toLowerCase() === (acct.email || info.email || '').toLowerCase()) { famMsg = 'That\'s your own email. Enter the email they use for Daily Dose.'; return; }
+  const kp = await crypto.subtle.generateKey(ECDH, true, ['deriveBits']);
+  const pub = b64u(await crypto.subtle.exportKey('raw', kp.publicKey));
+  const r = await api('POST', '/api/share/request', { email: e, pub });
+  follow = { id: r.id, token: r.token, priv: kp.privateKey, code: await matchCode(pub), email: e, label };
+  famView = 'fwait'; famMsg = ''; render();
+  const until = Date.now() + 10 * 60e3, id = r.id;
+  while (follow && follow.id === id && Date.now() < until) {
+    await sleep(2500);
+    if (!follow || follow.id !== id) return;
+    let st; try { st = await api('POST', '/api/share/status', { id, token: r.token }); } catch (err) { continue; }
+    if (st.status === 'pending') continue;
+    const f = follow; follow = null;
+    if (st.status !== 'approved') { famView = 'follow'; famMsg = st.status === 'expired' ? 'The request expired. Check the email they use for Daily Dose and try again.' : 'The request was declined.'; return; }
+    const key = await unwrapStr(await ecdhKey(f.priv, st.epub), st.wrap);
+    DD.update(S => { S.following = (S.following || []).concat({ id, email: f.email, label: f.label, key: b64u(key), at: Date.now() }); });
+    famView = ''; famMsg = ''; DD.toast('You can now see ' + (f.label || f.email) + '\'s doses.');
+    await refreshFollowing(); return;
+  }
+  if (follow && follow.id === id) { follow = null; famView = 'follow'; famMsg = 'The request expired. Check the email they use for Daily Dose and try again.'; }
+}
+async function refreshFollowing() {
+  if (!acct.signedIn || !dek || !navigator.onLine || !window.DD) return;
+  for (const f of live('following')) {
+    try {
+      const r = await api('POST', '/api/share/view', { id: f.id });
+      seen[f.id] = r.data ? { snap: JSON.parse(td.decode(await open(await shareKey(f.key), r.data))), updated: r.updated } : { waiting: true };
+    } catch (e) { if (e.status === 404) seen[f.id] = { err: 'stopped' }; }
+  }
+  renderFollowing(); if (!$('#family')?.hidden) render();
+}
+const fmtM = m => { let h = Math.floor(m / 60); const mm = m % 60, ap = h < 12 ? 'am' : 'pm'; h = h % 12 || 12; return h + ':' + String(mm).padStart(2, '0') + ' ' + ap; };
+const dayName = (k, t) => k === t ? 'Today' : (() => { const [y, m, d] = k.split('-').map(Number); return new Date(y, m - 1, d).toLocaleDateString(undefined, { weekday: 'short', month: 'short', day: 'numeric' }); })();
+const ago = t => { const m = Math.round((Date.now() - t) / 60000); return m < 2 ? 'just now' : m < 60 ? m + ' min ago' : m < 1440 ? Math.round(m / 60) + ' h ago' : Math.round(m / 1440) + ' days ago'; };
+const nameOf = f => f.label || f.email;
+function todayLine(v) {
+  if (!v) return 'Loading…';
+  if (v.err) return 'They stopped sharing with you.';
+  if (v.waiting) return 'Nothing shared yet. It appears once their phone syncs.';
+  const d0 = v.snap.days[0], t = DD.today();
+  if (d0.d !== t) return `Their phone hasn't synced today. Last update ${ago(v.updated)}.`;
+  const n = d0.doses.length, k = d0.doses.filter(x => x.k != null).length;
+  return (n ? `${k} of ${n} dose${n === 1 ? '' : 's'} taken today` : 'Nothing scheduled today') + ` · updated ${ago(v.updated)}`;
+}
+function renderFollowing() {
+  const el = $('#following'); if (!el) return;
+  const fs = acct.signedIn && dek ? live('following') : [];
+  el.innerHTML = fs.map(f => `<div class="fcard"><div><b>${esc(nameOf(f))}</b><p>${esc(todayLine(seen[f.id]))}</p></div><button class="btn ghost small" data-fview="${esc(f.id)}">See doses</button></div>`).join('');
+}
+function showFollowed(id) {
+  const f = live('following').find(x => x.id === id), v = seen[id]; if (!f) return;
+  const el = $('#rep');
+  let body = `<p class="rep-k">Family sharing</p><h2 id="rep-t">${esc(nameOf(f))}</h2>`;
+  if (!v || v.err || v.waiting) body += `<p class="muted">${esc(todayLine(v))}</p>`;
+  else {
+    const s = v.snap, t = DD.today();
+    body += `<p class="muted">Updated ${esc(ago(v.updated))}. Doses show as taken once their phone syncs. Times are their phone's time.${s.streak ? ` Streak: ${s.streak} day${s.streak === 1 ? '' : 's'}.` : ''}</p>`;
+    const status = (x, d, i) => x.k != null ? `<span class="fok">✓ Taken ${fmtM(x.k)}</span>` : i === 0 && s.atM <= x.e ? `<span>Due ${fmtM(x.s)}${x.e > x.s ? '–' + fmtM(x.e) : ''}</span>` : `<span class="fmiss">Not marked taken</span>`;
+    s.days.forEach((d, i) => {
+      if (!d.doses.length && !d.some.length) return;
+      if (i === 0) body += `<h3 class="fday">${esc(dayName(d.d, t))}</h3><ul class="flist">${d.doses.map(x => `<li><b>${esc(x.n)} ${esc(x.d)}</b>${status(x, d, i)}</li>`).join('')}${d.some.map(x => `<li><b>${esc(x.n)} ${esc(x.d)}</b><span>Took ${x.k.map(fmtM).join(', ')}</span></li>`).join('')}</ul>`;
+      else {
+        if (i === 1) body += `<h3 class="fday">Earlier</h3><ul class="flist">`;
+        const n = d.doses.length, k = d.doses.filter(x => x.k != null).length, miss = d.doses.filter(x => x.k == null);
+        body += `<li><b>${esc(dayName(d.d, t))}</b><span class="${k < n ? 'fmiss' : 'fok'}">${n ? (k === n ? `All ${n} taken` : `${k} of ${n} taken · missed ${esc(miss.map(x => x.n).join(', '))}`) : ''}${d.some.length ? `${n ? ' · ' : ''}${esc(d.some.map(x => x.n + ' ×' + x.k.length).join(', '))}` : ''}</span></li>`;
+      }
+    });
+    if (s.days.length > 1) body += '</ul>';
+  }
+  el.innerHTML = `${sheetBar('id="rep-x"')}<div class="sheet" role="dialog" aria-modal="true" aria-labelledby="rep-t">${body}</div>`;
+  el.hidden = false; document.body.classList.add('noscroll'); el.scrollTop = 0; $('#rep-x').focus();
+  const close = () => { el.hidden = true; el.innerHTML = ''; document.body.classList.remove('noscroll'); };
+  $('#rep-x').onclick = close; el.onkeydown = e => { if (e.key === 'Escape') close(); };
+}
+document.addEventListener('click', e => { const b = e.target.closest('[data-fview]'); if (b) showFollowed(b.dataset.fview); });
+function familyPanel() {
+  const back = `<button class="backlink" data-a="famback"><svg width="10" height="16" viewBox="0 0 10 16" aria-hidden="true"><path d="M8 2L2 8l6 6" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/></svg><span>Back</span></button>`;
+  const note = famMsg ? `<p class="acct-msg" role="status">${esc(famMsg)}</p>` : '';
+  let h = '<h3>Family sharing</h3>';
+  if (famView === 'fwait' && follow) return h + back + `<p style="margin:0">Ask <b>${esc(follow.email)}</b> to open Daily Dose. They'll be asked to share with you. Check their phone shows this number:</p><p class="mcode">${esc(follow.code)}</p><p class="muted" style="margin:0">Waiting for them to approve…</p>`;
+  if (famView === 'follow') return h + back + `<p style="margin:0">Enter the email they use for Daily Dose. They'll be asked on their phone whether to share their doses with you.</p>
+    <label for="fem">Their email</label><input id="fem" type="email" autocomplete="off" inputmode="email">
+    <label for="flabel">Name to show <span class="muted">(optional)</span></label><input id="flabel" autocomplete="off" placeholder="e.g. Mom" maxlength="40">${note}
+    <div class="acts"><button class="btn" data-a="followgo">Send request</button></div>`;
+  const sh = live('shares'), fs = live('following');
+  h += `<p class="muted" style="margin:0">Let someone you trust see whether you've taken your doses. They see your med names, doses and times for the last 14 days. Nothing else, and they can't change anything. It's end-to-end encrypted, so we can't read it.</p>${note}`;
+  h += sh.length ? sh.map(x => `<div class="set"><span><b>${esc(x.email)}</b><br><span class="muted">Can see your doses</span></span><button class="btn ghost small" data-a="unshare" data-id="${esc(x.id)}">Stop sharing</button></div>`).join('')
+    : `<p class="muted">To share with someone: ask them to tap <b>Follow someone</b> here in their Daily Dose Settings and enter your email. You'll approve it on this phone.</p>`;
+  h += fs.map(f => `<div class="set"><span><b>${esc(nameOf(f))}</b><br><span class="muted">${esc(todayLine(seen[f.id]))}</span></span><span class="medb">${seen[f.id]?.err ? '' : `<button class="btn ghost small" data-fview="${esc(f.id)}">See doses</button>`}<button class="btn ghost small" data-a="unfollow" data-id="${esc(f.id)}">${seen[f.id]?.err ? 'Remove' : 'Stop'}</button></span></div>`).join('');
+  return h + `<div class="acts"><button class="btn ghost" data-a="follow">Follow someone</button></div>`;
+}
+async function endShare(kind, b) {
+  if (!b.dataset.sure) { b.dataset.sure = '1'; b.textContent = 'Tap again'; return 'keep'; }
+  const id = b.dataset.id;
+  await api('POST', '/api/share/remove', { id }).catch(e => { if (e.status !== 404) throw e; });
+  drop(kind, id); delete seen[id]; delete published[id]; renderFollowing();
+  DD.toast(kind === 'shares' ? 'Stopped sharing.' : 'Stopped following.');
 }
 
 // ---- UI: the Account panel in Settings ----
@@ -396,8 +555,12 @@ function render() {
     <button class="linkbtn" data-a="userk">Use a recovery key</button>`;
   }
   el.innerHTML = h;
+  const fam = $('#family');
+  if (fam) { fam.hidden = gated || !acct.signedIn || !dek; fam.innerHTML = fam.hidden ? '' : familyPanel(); }
+  renderFollowing();
 }
 
+let lastBtn = null;
 const actions = {
   email: () => emailStart(false),
   resend: () => emailStart(true),
@@ -416,6 +579,11 @@ const actions = {
   signout: signOut,
   copyrk: async () => { try { await navigator.clipboard.writeText(pendingRk); DD.toast('Recovery key copied.'); } catch (e) { DD.toast('Copy failed. Select the key and copy it.'); } },
   enter: () => { onboarding = false; msg = ''; },
+  follow: () => { famView = 'follow'; famMsg = ''; },
+  famback: () => { famView = ''; famMsg = ''; follow = null; },
+  followgo: followStart,
+  unshare: () => endShare('shares', lastBtn),
+  unfollow: () => endShare('following', lastBtn),
   rkdone: async () => { pendingRk = null; await DDStore.del('pendingRk').catch(() => {}); },
   delete: async () => {
     const b = $('#delacct');
@@ -425,14 +593,15 @@ const actions = {
 };
 document.addEventListener('click', async e => {
   const b = e.target.closest('[data-acct] [data-a]'); if (!b) return;
-  if (busy && b.dataset.a !== 'cancelpair') return;
-  busy = b.dataset.a !== 'pair'; b.disabled = true;
+  if (busy && b.dataset.a !== 'cancelpair' && b.dataset.a !== 'famback') return;
+  lastBtn = b; busy = b.dataset.a !== 'pair' && b.dataset.a !== 'followgo'; b.disabled = true;
   try { const r = await actions[b.dataset.a](); if (r === 'keep') { busy = false; b.disabled = false; return; } }
   catch (err) {
     msg = err.name === 'NotAllowedError' || err.name === 'AbortError' ? 'Cancelled. Nothing was changed.'
       : err.name === 'InvalidStateError' ? 'Face ID is already set up for this account on this device.'
       : err.message || 'Something went wrong.';
     if (b.dataset.a === 'pair') { pairing = null; view = acct.signedIn ? 'unlock' : 'approve-signin'; }
+    if (b.dataset.a === 'followgo') { follow = null; famView = 'follow'; famMsg = msg; msg = ''; }
   }
   busy = false; render();
 });
@@ -443,7 +612,7 @@ document.addEventListener('change', async e => {
 });
 document.addEventListener('keydown', e => {
   if (e.key !== 'Enter') return;
-  const id = e.target.id, a = { em: 'email', code: 'verify', rkin: 'recover' }[id];
+  const id = e.target.id, a = { em: 'email', code: 'verify', rkin: 'recover', fem: 'followgo', flabel: 'followgo' }[id];
   if (a) { e.preventDefault(); $(`[data-acct] [data-a="${a}"]`)?.click(); }
 });
 
@@ -463,13 +632,14 @@ async function boot() {
   await refreshInfo();
   if (acct.signedIn && info.signedIn === false) { await clearLocal(); msg = 'You were signed out. Sign in again to keep syncing.'; }
   render();
-  sync(); checkRequests();
+  sync(); checkRequests(); checkShareRequests();
 }
 if (window.DD_READY) boot(); else document.addEventListener('dd-ready', boot, { once: true });
-document.addEventListener('visibilitychange', () => { if (document.hidden) noteAway(); else { checkLock(); sync(); checkRequests(); } });
+document.addEventListener('visibilitychange', () => { if (document.hidden) noteAway(); else { checkLock(); sync(); checkRequests(); checkShareRequests(); } });
 window.addEventListener('pagehide', noteAway);
 // while the app is open and unlocked, keep the last-seen time fresh (a save made while the page closes can be lost)
 setInterval(() => { if (!document.hidden && lockable() && !locked) DDStore.set('awayAt', Date.now()).catch(() => {}); }, 20000);
 window.addEventListener('online', () => sync());
-setInterval(checkRequests, 8000);
+setInterval(() => { checkRequests(); checkShareRequests(); }, 8000);
+setInterval(() => { if (!document.hidden) { publishShares(); refreshFollowing(); } }, 5 * 60e3);
 }

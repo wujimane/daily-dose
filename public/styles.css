@@ -230,3 +230,14 @@ input.fromlabel{border:2px solid #c77700;background:#fffaf0;color:#13221a}
 .step label{margin-top:8px}
 .stepx{min-height:44px;justify-content:center;padding:0}
 #faddstep{margin-top:10px}
+/* family sharing */
+.fcard{display:flex;justify-content:space-between;align-items:center;gap:12px;background:#fff;color:#13221a;border:1px solid #cfe3d6;border-left:4px solid var(--leaf);border-radius:12px;padding:12px 14px;margin:12px 0 0}
+.fcard p{margin:2px 0 0;color:#4b5b51;font-size:15px}
+.fcard .btn{flex:none}
+.fday{margin:26px 0 6px;font-size:20px}
+.flist{list-style:none;margin:0;padding:0}
+.flist li{display:flex;justify-content:space-between;gap:12px;flex-wrap:wrap;padding:10px 0;border-top:1px solid rgba(255,255,255,.25)}
+.flist li span{opacity:.95}
+.flist .fok{font-weight:600}
+.flist .fmiss{font-weight:700;color:#ffd9a8}
+#family .medb{display:flex;gap:6px;flex-wrap:wrap;justify-content:flex-end}

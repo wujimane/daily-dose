@@ -5,7 +5,7 @@ const KEY = 'dailydose.v1';
 const MILES = [3, 7, 14, 30, 60, 100, 365];
 const STAGES = [[0,'Seed'],[1,'Sprout'],[3,'Seedling'],[7,'Young plant'],[14,'Leafy'],[30,'Budding'],[60,'Blooming'],[100,'Full bloom']];
 const MSGS = ['Quick one: {n}. Ten seconds, then back to it.','Your plant is thirsty. {n}?','Before you forget: {n}.','Day {d} of your streak is waiting on {n}.','{n} time. Tap Taken when it\'s done.','Small win available: {n}.'];
-const FRESH = () => ({ v: 1, meds: [], medsAt: 0, log: {}, days: {}, repSeen: '', yearSeen: '', streak: 0, best: 0, freezes: 0, hist: [], lastEval: null, follow: 30, celebrated: '', prnLog: {} });
+const FRESH = () => ({ v: 1, meds: [], medsAt: 0, log: {}, days: {}, repSeen: '', yearSeen: '', streak: 0, best: 0, freezes: 0, hist: [], lastEval: null, follow: 30, celebrated: '', prnLog: {}, shares: [], following: [] });
 
 const $ = s => document.querySelector(s);
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -480,6 +480,18 @@ window.DD = {
   show: v => go(v),
   view: () => curView(),
   update(fn) { fn(S); save(); },
+  // What a caregiver sees: the last 14 days of scheduled doses and whether each was taken, plus "Sometimes I take" doses.
+  // Nothing else (no notes, supply, labels or garden).
+  snapshot() {
+    const t = today(), days = [];
+    for (let i = 0; i < 14; i++) {
+      const k = addDays(t, -i), lg = S.log[k] || {}, pl = (S.prnLog || {})[k] || {};
+      days.push({ d: k,
+        doses: dosesFor(k).map(x => ({ n: x.m.name, d: x.dose, s: x.s, e: x.e, t: x.t, k: lg[x.key] ?? null })),
+        some: S.meds.filter(m => m.prn && (pl[m.id] || []).length).map(m => ({ n: m.name, d: m.dose, k: pl[m.id] })) });
+    }
+    return { v: 1, at: Date.now(), atM: nowM(), streak: S.streak + (isDone(t) ? 1 : 0), days };
+  },
   _test: { onDay: (m, k) => onDay(m, k), schedText: (m, k) => schedText(m, k), dosesFor: k => dosesFor(k).map(x => ({ key: x.key, dose: x.dose })), supplyOf: id => supplyOf(S.meds.find(m => m.id === id)), addDays, today },
   openMedForm(prefill) { if (curView() !== 'meds') go('meds'); setTimeout(() => openForm(null, prefill), 60); },
   setLabel(id, label) { const m = S.meds.find(x => x.id === id); if (!m) return; m.label = label; S.medsAt = Date.now(); save(); if (curView() === 'meds') renderMeds(); },

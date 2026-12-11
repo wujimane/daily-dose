@@ -551,7 +551,7 @@ function camError(e) {
   if (e && e.name === 'NotFoundError') return 'No camera was found on this device. Use a photo instead.';
   if (e && (e.name === 'NotReadableError' || e.name === 'AbortError')) return 'The camera is busy in another app. Close it and try again, or use a photo instead.';
   const ios = /iPhone|iPad|iPod/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
-  return ios ? 'Camera access was blocked. Tap Open camera again and choose Allow. If it doesn\'t ask, open the iPhone Settings app → Safari → Camera (under Apps on iOS 18 and later) and choose Ask. Or use a photo instead.'
+  return ios ? 'Camera access was blocked. Tap Open camera and choose Allow. If it doesn\'t ask, open the iPhone Settings app → Safari → Camera (under Apps on iOS 18 and later) and choose Ask. Or use a photo instead.'
     : 'Camera access was blocked. Allow the camera for this site in your browser\'s site settings (the icon next to the address), then try again. Or use a photo instead.';
 }
 async function startCam() {

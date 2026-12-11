@@ -42,6 +42,17 @@
 - Pills left, refills left and fill size are stored with the med, inside the encrypted data. The count drops as doses are tapped and is worked out on the device. The warning shows on Today about a week before running out.
 - Reading a pharmacy label fills in QTY and REFILLS from the photo, on the device. Nothing about the supply is sent to the pharmacy, the FDA or Daily Dose's server.
 
+## Family sharing
+- A caregiver needs their own account. They ask to follow you by your email; your phone shows who is asking and a 6-digit number that must match theirs (same ECDH exchange as approving a new device), and you approve or decline. Requests expire after 10 minutes; an unknown email gets no hint either way.
+- On approval your phone makes a separate random share key for that person and sends it to them encrypted to their request key. They never get your data key, so they can't read or change anything else.
+- Your phones upload a small summary encrypted with that share key: med names, doses and dose times for the last 14 days, whether each was taken, and "Sometimes I take" times. No notes, supply, labels or garden. The server stores only the ciphertext and which two accounts it links, and only the follower's account can fetch it.
+- The share keys live inside each person's own encrypted data, so they sync to their other devices. Either side can end it in Settings; the server deletes the stored summary at once. Deleting either account deletes the share.
+- The summary updates when your phone opens and syncs, so "not marked taken" can also mean the phone hasn't synced; the caregiver screen says when it last updated.
+
+## Camera permission
+- The camera is only used while the scanner is open, and frames never leave the phone.
+- On iPhone, a Home Screen web app can't keep the camera permission for good: iOS asks again after the app is restarted (and, before this fix, every time the app changed its URL). The app now switches screens without changing the URL when it runs from the Home Screen, so it asks once per launch. Apps from the App Store can keep it; web apps can't, as of iOS 18.
+
 ## Planned: private reminders
 
 Push notifications will carry only a random dose ID. The service worker looks the ID up in the on-device data (IndexedDB) and builds the notification text locally. The server knows only that some account has reminders at certain times.

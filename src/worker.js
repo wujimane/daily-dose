@@ -14,6 +14,8 @@ const CONSENT_VERSION = '2026-12-beta';
 const MAX_BLOB = 1536 * 1024; // room for saved FDA label text on each med
 const CODE_MINUTES = 10;
 const PAIR_MINUTES = 10;
+const MAX_SHARE = 64 * 1024;
+const MAX_SHARES = 10;
 
 const SCHEMA = [
   `CREATE TABLE IF NOT EXISTS users (id TEXT PRIMARY KEY, email TEXT NOT NULL UNIQUE, created INTEGER NOT NULL, consent_at INTEGER NOT NULL, consent_ver TEXT NOT NULL, rauth TEXT UNIQUE, rwrap TEXT)`,
@@ -25,6 +27,11 @@ const SCHEMA = [
   `CREATE INDEX IF NOT EXISTS sessions_user ON sessions(user_id)`,
   `CREATE TABLE IF NOT EXISTS pairings (id TEXT PRIMARY KEY, token_hash TEXT NOT NULL, user_id TEXT, pub TEXT NOT NULL, status TEXT NOT NULL, epub TEXT, wrap TEXT, authed INTEGER NOT NULL, exp INTEGER NOT NULL, created INTEGER NOT NULL)`,
   `CREATE INDEX IF NOT EXISTS pairings_user ON pairings(user_id)`,
+  // Family sharing: a viewer (caregiver) asks, the owner approves on their phone (same ECDH flow as a new device),
+  // and gets a separate share key, never the owner's data key. The owner's phones upload a small summary encrypted with it.
+  `CREATE TABLE IF NOT EXISTS shares (id TEXT PRIMARY KEY, token_hash TEXT NOT NULL, owner_id TEXT, viewer_id TEXT NOT NULL, pub TEXT NOT NULL, status TEXT NOT NULL, epub TEXT, wrap TEXT, data TEXT, updated INTEGER, exp INTEGER NOT NULL, created INTEGER NOT NULL)`,
+  `CREATE INDEX IF NOT EXISTS shares_owner ON shares(owner_id)`,
+  `CREATE INDEX IF NOT EXISTS shares_viewer ON shares(viewer_id)`,
   `CREATE TABLE IF NOT EXISTS blobs (user_id TEXT PRIMARY KEY, version INTEGER NOT NULL, data TEXT NOT NULL, updated INTEGER NOT NULL)`,
 ];
 let schemaReady = null;
@@ -190,6 +197,87 @@ const routes = {
     return json({ status: 'approved', epub: p.epub, wrap: p.wrap }, 200, headers);
   },
 
+  // ---- family sharing ----
+  // The viewer (signed in to their own account) asks to follow someone by email.
+  async 'POST /api/share/request'(env, req) {
+    const viewerId = await requireUser(env, req);
+    const b = await body(req);
+    const pub = str(b.pub, 300), e = email(b.email);
+    const u = await env.DB.prepare('SELECT id FROM users WHERE email = ?').bind(e).first();
+    const ownerId = u && u.id !== viewerId ? u.id : null; // unknown address (or yourself): can never be approved, no hint either way
+    await env.DB.prepare('DELETE FROM shares WHERE status = ? AND exp < ?').bind('pending', now()).run();
+    const n = await env.DB.prepare('SELECT COUNT(*) AS n FROM shares WHERE viewer_id = ? AND status = ?').bind(viewerId, 'pending').first();
+    if (n.n >= 3) throw new HttpError(429, 'Too many requests are waiting. Try again in a few minutes.');
+    if (ownerId) {
+      const m = await env.DB.prepare('SELECT COUNT(*) AS n FROM shares WHERE owner_id = ? AND status = ?').bind(ownerId, 'pending').first();
+      if (m.n >= 3) throw new HttpError(429, 'Too many requests are waiting. Try again in a few minutes.');
+    }
+    const id = randId(), token = randId(24);
+    await env.DB.prepare('INSERT INTO shares (id, token_hash, owner_id, viewer_id, pub, status, exp, created) VALUES (?, ?, ?, ?, ?, ?, ?, ?)')
+      .bind(id, await sha256(token), ownerId, viewerId, pub, 'pending', now() + PAIR_MINUTES * 60e3, now()).run();
+    return json({ id, token });
+  },
+
+  async 'GET /api/share/pending'(env, req) {
+    const ownerId = await requireUser(env, req);
+    const { results } = await env.DB.prepare('SELECT s.id, s.pub, s.created, u.email FROM shares s JOIN users u ON u.id = s.viewer_id WHERE s.owner_id = ? AND s.status = ? AND s.exp > ? ORDER BY s.created').bind(ownerId, 'pending', now()).all();
+    return json({ requests: results });
+  },
+
+  async 'POST /api/share/answer'(env, req) {
+    const ownerId = await requireUser(env, req);
+    const b = await body(req);
+    if (b.approve === true) {
+      const n = await env.DB.prepare('SELECT COUNT(*) AS n FROM shares WHERE owner_id = ? AND status IN (?, ?)').bind(ownerId, 'approved', 'active').first();
+      if (n.n >= MAX_SHARES) throw new HttpError(429, `You can share with up to ${MAX_SHARES} people.`);
+    }
+    const r = b.approve === true
+      ? await env.DB.prepare('UPDATE shares SET status = ?, epub = ?, wrap = ? WHERE id = ? AND owner_id = ? AND status = ? AND exp > ?').bind('approved', str(b.epub, 300), str(b.wrap, 1024), str(b.id, 64), ownerId, 'pending', now()).run()
+      : await env.DB.prepare('DELETE FROM shares WHERE id = ? AND owner_id = ? AND status = ?').bind(str(b.id, 64), ownerId, 'pending').run();
+    if (!r.meta.changes) throw new HttpError(404, 'That request expired.');
+    return json({ ok: true });
+  },
+
+  // Polled by the viewer. Once approved it gets the encrypted share key, once.
+  async 'POST /api/share/status'(env, req) {
+    const viewerId = await requireUser(env, req);
+    const b = await body(req);
+    const s = await env.DB.prepare('SELECT * FROM shares WHERE id = ? AND viewer_id = ?').bind(str(b.id, 64), viewerId).first();
+    if (!s || s.token_hash !== await sha256(str(b.token, 64))) return json({ status: 'denied' });
+    if (s.status === 'pending') return json({ status: s.exp > now() ? 'pending' : 'expired' });
+    if (s.status !== 'approved') return json({ status: 'denied' });
+    await env.DB.prepare('UPDATE shares SET status = ?, epub = NULL, wrap = NULL, token_hash = ? WHERE id = ?').bind('active', '-', s.id).run();
+    return json({ status: 'approved', epub: s.epub, wrap: s.wrap });
+  },
+
+  // The owner's phones upload the encrypted summary for each person they share with.
+  async 'PUT /api/share/data'(env, req) {
+    const ownerId = await requireUser(env, req);
+    const { id, data } = await body(req);
+    if (!data || typeof data.iv !== 'string' || typeof data.ct !== 'string') throw new HttpError(400, 'Bad request');
+    const text = JSON.stringify({ v: 1, iv: data.iv, ct: data.ct });
+    if (text.length > MAX_SHARE) throw new HttpError(413, 'Too large');
+    const r = await env.DB.prepare('UPDATE shares SET data = ?, updated = ? WHERE id = ? AND owner_id = ? AND status IN (?, ?)').bind(text, now(), str(id, 64), ownerId, 'approved', 'active').run();
+    if (!r.meta.changes) throw new HttpError(404, 'Not shared anymore.');
+    return json({ ok: true });
+  },
+
+  async 'POST /api/share/view'(env, req) {
+    const viewerId = await requireUser(env, req);
+    const { id } = await body(req);
+    const s = await env.DB.prepare('SELECT data, updated FROM shares WHERE id = ? AND viewer_id = ? AND status = ?').bind(str(id, 64), viewerId, 'active').first();
+    if (!s) throw new HttpError(404, 'This person stopped sharing with you.');
+    return json({ data: s.data ? JSON.parse(s.data) : null, updated: s.updated });
+  },
+
+  // Either side can end a share; the stored summary goes with it.
+  async 'POST /api/share/remove'(env, req) {
+    const userId = await requireUser(env, req);
+    const { id } = await body(req);
+    await env.DB.prepare('DELETE FROM shares WHERE id = ? AND (owner_id = ? OR viewer_id = ?)').bind(str(id, 64), userId, userId).run();
+    return json({ ok: true });
+  },
+
   // Create or replace the recovery key (only its wrapped data key and a hash of its sign-in secret are stored).
   async 'POST /api/recovery/set'(env, req) {
     const userId = await requireUser(env, req);
@@ -309,7 +397,7 @@ const routes = {
     const userId = await requireUser(env, req);
     const u = await env.DB.prepare('SELECT email FROM users WHERE id = ?').bind(userId).first();
     await env.DB.batch(['blobs', 'creds', 'sessions', 'pairings'].map(t => env.DB.prepare(`DELETE FROM ${t} WHERE user_id = ?`).bind(userId))
-      .concat(env.DB.prepare('DELETE FROM codes WHERE email = ?').bind(u?.email ?? ''), env.DB.prepare('DELETE FROM users WHERE id = ?').bind(userId)));
+      .concat(env.DB.prepare('DELETE FROM shares WHERE owner_id = ? OR viewer_id = ?').bind(userId, userId), env.DB.prepare('DELETE FROM codes WHERE email = ?').bind(u?.email ?? ''), env.DB.prepare('DELETE FROM users WHERE id = ?').bind(userId)));
     return json({ ok: true }, 200, { 'set-cookie': cookie(req, '', 0) });
   },
 };

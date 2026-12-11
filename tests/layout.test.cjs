@@ -81,7 +81,7 @@ const audit = () => {
     await p.click('#form [type=submit]'); await p.waitForTimeout(300); await check('meds with sometimes');
     await p.click('[data-took]'); await p.waitForTimeout(300); await check('sometimes took one');
     await p.goto(BASE + '/#garden'); await check('garden');
-    await p.goto(BASE + '/#settings'); await check('settings');
+    await p.goto(BASE + '/#settings'); await check('settings'); await p.click('#family [data-a=follow]'); await check('settings follow someone'); await p.click('#family [data-a=famback]');
     if (process.env.BASE) await p.evaluate(async () => fetch('/api/account', { method: 'DELETE' }));
     console.log(width, scheme, 'errors', errs);
     await ctx.close();
