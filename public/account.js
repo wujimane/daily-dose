@@ -338,7 +338,7 @@ function render() {
   document.body.classList.toggle('gated', gated);
   if (locked) { const r = $('#rep'); if (r && !r.hidden) { r.hidden = true; r.innerHTML = ''; document.body.classList.remove('noscroll'); } document.querySelectorAll('.dlg').forEach(d => d.remove()); $('#cel')?.classList.remove('on'); }
   document.body.classList.remove('booting');
-  if (wasGated && !gated) { if (location.hash !== '#today') location.hash = '#today'; window.scrollTo(0, 0); if (window.DDGarden) setTimeout(DDGarden.checkReports, 800); }
+  if (wasGated && !gated) { if (window.DD) { if (DD.view() !== 'today') DD.show('today'); } else if (location.hash !== '#today') location.hash = '#today'; window.scrollTo(0, 0); if (window.DDGarden) setTimeout(DDGarden.checkReports, 800); }
   wasGated = gated;
   const el = gated ? $('#gatebody') : $('#acct'), other = gated ? $('#acct') : $('#gatebody');
   if (other) other.innerHTML = '';

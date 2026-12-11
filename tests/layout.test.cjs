@@ -61,6 +61,7 @@ const audit = () => {
     await p.click('#form [type=submit]'); await p.waitForTimeout(300); await check('meds list');
     await p.goto(BASE + '/#today'); await p.waitForSelector('.refill'); await check('today with refill card'); await p.goto(BASE + '/#meds'); await p.waitForTimeout(300);
     await p.click('[data-e]'); await check('edit form');
+    await p.selectOption('#fsch', 'alt'); await check('edit form every other day'); await p.selectOption('#fsch', 'week'); await check('edit form weekly'); await p.selectOption('#fsch', 'taper'); await p.click('#faddstep'); await check('edit form taper'); await p.selectOption('#fsch', '0');
     console.log(width, 'edit focuses name?', await p.evaluate(() => document.activeElement && document.activeElement.id));
     await p.focus('#fn'); await p.waitForTimeout(100); console.log(width, 'nav hidden while typing:', await p.evaluate(() => getComputedStyle(document.querySelector('nav')).display === 'none'));
     await p.evaluate(() => document.activeElement.blur());

@@ -39,12 +39,38 @@ function persist() {
 function save() { persist(); if (window.DDSync) window.DDSync.changed(); }
 
 // ---- schedule ----
+// m.sch, when set: { t: 'alt' | 'week' | 'taper', from: 'YYYY-MM-DD', days: [0-6] (weekly), steps: [{ dose, days, n }] (taper) }.
+const daysFrom = (a, b) => Math.round((parseKey(b) - parseKey(a)) / 864e5);
+const DAYN = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
+// What's due on day k: null when nothing is, else { dose, n } (n = pills per dose, when a taper step says).
+function onDay(m, k) {
+  if (m.prn) return null;
+  const c = m.sch; if (!c) return { dose: m.dose };
+  const d = daysFrom(c.from || m.added || k, k); if (d < 0) return null;
+  if (c.t === 'alt') return d % 2 === 0 ? { dose: m.dose } : null;
+  if (c.t === 'week') return (c.days || []).includes(parseKey(k).getDay()) ? { dose: m.dose } : null;
+  if (c.t === 'taper') { let a = 0; for (const st of c.steps || []) { if (d < a + st.days) return { dose: st.dose || m.dose, n: st.n || null, step: st, day: d + 1, of: (c.steps || []).reduce((x, y) => x + y.days, 0) }; a += st.days; } return null; }
+  return { dose: m.dose };
+}
+function schedText(m, k = today()) {
+  const c = m.sch; if (!c) return '';
+  if (c.t === 'alt') return 'every other day' + (onDay(m, k) ? ' · today' : ' · next tomorrow');
+  if (c.t === 'week') return (c.days || []).length === 7 ? 'every day' : (c.days || []).slice().sort().map(d => DAYN[d]).join(', ');
+  if (c.t === 'taper') {
+    const o = onDay(m, k), steps = c.steps || [];
+    if (!o) return daysFrom(c.from, k) < 0 ? 'tapering · starts ' + parseKey(c.from).toLocaleDateString(undefined, { month: 'short', day: 'numeric' }) : 'taper finished';
+    let end = 0; for (const st of steps) { end += st.days; if (st === o.step) break; }
+    const more = end - o.day + 1, next = steps[steps.indexOf(o.step) + 1];
+    return `tapering · day ${o.day} of ${o.of}` + (next ? ` · then ${next.dose || m.dose} in ${more} day${more === 1 ? '' : 's'}` : ' · last step');
+  }
+  return '';
+}
 function dosesFor(k) {
-  return S.meds.filter(m => !m.prn && (!m.added || m.added <= k)).flatMap(m => m.w.map((w, i) => {
+  return S.meds.filter(m => !m.prn && (!m.added || m.added <= k)).flatMap(m => { const o = onDay(m, k); return o ? m.w.map((w, i) => {
     const s = toM(w.s), e = Math.max(toM(w.e), s);
     const t = m.vary ? s + Math.round(hash(k + m.id + i) * Math.max(0, e - s) / 5) * 5 : s;
-    return { key: m.id + '-' + i, m, s, e, t: Math.min(t, e) };
-  })).sort((a, b) => a.t - b.t);
+    return { key: m.id + '-' + i, m, dose: o.dose, n: o.n, s, e, t: Math.min(t, e) };
+  }) : []; }).sort((a, b) => a.t - b.t);
 }
 const isDone = k => { const ds = dosesFor(k), lg = S.log[k] || {}; return ds.length > 0 && ds.every(x => lg[x.key] != null); };
 
@@ -125,28 +151,44 @@ function growPlant(n) {
 const REFILL_DAYS = 7; // warn about a week out: pharmacies often need a day or two
 const msAt = (k, m) => parseKey(k).getTime() + m * 60000;
 const countFrom = () => Math.floor(Date.now() / 60000) * 60000 - 1; // the log keeps whole minutes: count doses from this minute on
+const perOn = (m, k) => (onDay(m, k) || {}).n || (m.supply && m.supply.per) || 1;
+// Pills used between two moments (a dose counts with the pills it took that day).
 function usedSince(m, at, until = Infinity) {
   let n = 0;
   const hit = t => { const x = t; return x > at && x <= until; };
-  if (m.prn) { for (const [k, ids] of Object.entries(S.prnLog || {})) for (const t of ids[m.id] || []) if (hit(msAt(k, t))) n++; }
-  else for (const [k, lg] of Object.entries(S.log)) for (const [key, t] of Object.entries(lg)) if (t != null && key.startsWith(m.id + '-') && hit(msAt(k, t))) n++;
+  if (m.prn) { for (const [k, ids] of Object.entries(S.prnLog || {})) for (const t of ids[m.id] || []) if (hit(msAt(k, t))) n += perOn(m, k); }
+  else for (const [k, lg] of Object.entries(S.log)) for (const [key, t] of Object.entries(lg)) if (t != null && key.startsWith(m.id + '-') && hit(msAt(k, t))) n += perOn(m, k);
   return n;
+}
+// Whole days the pills last, walking the schedule forward (skips off days, follows taper steps). null: never runs out.
+function daysLeft(m, left) {
+  if (m.prn || !m.w.length) return null;
+  const t = today(), lg = S.log[t] || {};
+  let need = 0;
+  for (let i = 0; i < 400; i++) {
+    const k = addDays(t, i), o = onDay(m, k);
+    if (!o) { if (m.sch && m.sch.t === 'taper' && daysFrom(m.sch.from, k) >= 0) return null; continue; } // taper over before the pills are
+    const pend = i ? m.w.length : m.w.filter((_, j) => lg[m.id + '-' + j] == null).length;
+    need += pend * (o.n || (m.supply && m.supply.per) || 1);
+    if (need > left) return i;
+  }
+  return null;
 }
 function supplyOf(m) {
   const s = m.supply; if (!s || s.n == null) return null;
-  const per = s.per || 1, left = Math.max(0, s.at ? s.n - per * usedSince(m, s.at) : s.n);
-  const perDay = m.prn ? 0 : per * m.w.length, days = perDay ? Math.floor(left / perDay) : null;
+  const per = s.per || 1, left = Math.max(0, s.at ? s.n - usedSince(m, s.at) : s.n);
+  const days = daysLeft(m, left);
   return { left, days, refills: s.refills ?? null, qty: s.qty || null, low: days != null ? days <= REFILL_DAYS : left <= 2 * per,
     out: days != null ? new Date(Date.now() + days * 864e5).toLocaleDateString(undefined, { month: 'short', day: 'numeric' }) : '' };
 }
 // The log keeps 90 days. Fold doses older than 80 days into the count, so pruning never loses any.
 function settleSupply() {
   const old = Date.now() - 80 * 864e5;
-  for (const m of S.meds) { const s = m.supply; if (s && s.n != null && s.at && s.at < old) { s.n = Math.max(0, s.n - (s.per || 1) * usedSince(m, s.at, old)); s.at = old; } }
+  for (const m of S.meds) { const s = m.supply; if (s && s.n != null && s.at && s.at < old) { s.n = Math.max(0, s.n - usedSince(m, s.at, old)); s.at = old; } }
 }
 function refilled(id) {
   const m = S.meds.find(x => x.id === id), c = m && supplyOf(m); if (!c) return;
-  if (!c.qty) { if (location.hash !== '#meds') location.hash = '#meds'; setTimeout(() => { openForm(id); setTimeout(() => $('#fq')?.focus(), 80); }, 60); return; }
+  if (!c.qty) { if (curView() !== 'meds') go('meds'); setTimeout(() => { openForm(id); setTimeout(() => $('#fq')?.focus(), 80); }, 60); return; }
   m.supply = Object.assign({}, m.supply, { n: c.left + c.qty, at: countFrom(), refills: c.refills == null ? null : Math.max(0, c.refills - 1) });
   S.medsAt = Date.now(); save(); render();
   toast(`Added ${c.qty}. ${m.supply.refills == null ? '' : m.supply.refills === 1 ? '1 refill left.' : m.supply.refills + ' refills left.'}`.trim());
@@ -172,7 +214,7 @@ function renderToday() {
   $('#days').innerHTML = h.map(x => `<i class="${x}" title="${x.startsWith('d') ? 'All taken' : x === 'f' ? 'Freeze used' : x === 'm' ? 'Missed' : ''}"></i>`).join('');
   const nx = ds.find(x => lg[x.key] == null && x.e >= nm) || ds.find(x => lg[x.key] == null);
   if (nx) {
-    const msg = MSGS[Math.floor(hash(t + nx.key + 'm') * MSGS.length)].replace('{n}', (nx.m.name + ' ' + nx.m.dose).trim()).replace('{d}', S.streak + 1);
+    const msg = MSGS[Math.floor(hash(t + nx.key + 'm') * MSGS.length)].replace('{n}', (nx.m.name + ' ' + nx.dose).trim()).replace('{d}', S.streak + 1);
     $('#phone').innerHTML = `<div class="ic"><svg width="20" height="20" viewBox="0 0 20 20"><rect x="2" y="7" width="16" height="7" rx="3.5" fill="#fff"/><rect x="10" y="7" width="8" height="7" rx="3.5" fill="#ffd34d"/></svg></div><div><span>${fmt(nx.t)}</span><p><b>${esc(nx.m.name)}</b></p><p>${esc(msg)}</p></div>`;
   } else $('#phone').innerHTML = ds.length
     ? `<div class="ic">✓</div><div><span>Today</span><p><b>Nothing left today</b></p><p>Your plant is happy. See you tomorrow.</p></div>`
@@ -185,8 +227,8 @@ function renderToday() {
   $('#plan').innerHTML = ds.map(x => {
     const tk = lg[x.key];
     let st = '';
-    if (tk == null) st = nm > x.e ? '<span class="late">Window passed · still take it if you can</span>' : nm >= x.t ? '<span class="due">Due now</span>' : (x.m.vary ? 'Today\'s time, between ' + fmt(x.s) + ' and ' + fmt(x.e) : 'Every day at ' + fmt(x.t));
-    return `<li class="${tk != null ? 'done' : ''}"><span class="t">${fmt(x.t)}</span><div><div class="nm">${esc(x.m.name)} ${esc(x.m.dose)}</div><div class="why">${tk != null ? 'Taken' : st}${x.m.note ? ' · ' + esc(x.m.note) : ''}</div></div>${tk != null ? `<button class="tk" data-k="${esc(x.key)}" aria-label="Undo taken">✓ ${fmt(tk)}</button>` : `<button class="btn small" data-k="${esc(x.key)}">Taken</button>`}</li>`;
+    if (tk == null) st = nm > x.e ? '<span class="late">Window passed · still take it if you can</span>' : nm >= x.t ? '<span class="due">Due now</span>' : (x.m.vary ? 'Today\'s time, between ' + fmt(x.s) + ' and ' + fmt(x.e) : (x.m.sch ? 'At ' : 'Every day at ') + fmt(x.t));
+    return `<li class="${tk != null ? 'done' : ''}"><span class="t">${fmt(x.t)}</span><div><div class="nm">${esc(x.m.name)} ${esc(x.dose)}</div><div class="why">${tk != null ? 'Taken' : st}${x.m.sch && x.m.sch.t === 'taper' ? ' · ' + esc(schedText(x.m)) : ''}${x.m.note ? ' · ' + esc(x.m.note) : ''}</div></div>${tk != null ? `<button class="tk" data-k="${esc(x.key)}" aria-label="Undo taken">✓ ${fmt(tk)}</button>` : `<button class="btn small" data-k="${esc(x.key)}">Taken</button>`}</li>`;
   }).join('');
   $('#refills').innerHTML = refillCards();
   $('#emptyToday').innerHTML = ds.length ? '' : `<div class="empty"><h3>Nothing scheduled yet</h3><p class="muted">Add your first med and your plant starts growing.</p><a class="btn" href="#meds" style="display:inline-flex;align-items:center;text-decoration:none">Add a med</a></div>`;
@@ -217,7 +259,7 @@ function renderMeds() {
   const sup = m => { const c = supplyOf(m); return c ? `<p class="${c.low ? 'flag' : 'muted'}">${c.left === 0 ? 'Out' : pills(c.left)}${c.days != null && c.left ? ` · about ${c.days} day${c.days === 1 ? '' : 's'}` : ''}${c.refills != null ? ` · ${c.refills} refill${c.refills === 1 ? '' : 's'}` : ''}</p>` : ''; };
   const flag = m => flagsFor[m.id] ? `<p class="flag">⚠︎ Label mentions ${esc(flagsFor[m.id].join(', '))}</p>` : '';
   const daily = S.meds.filter(m => !m.prn), some = S.meds.filter(m => m.prn);
-  $('#meds').innerHTML = daily.map(m => `<div class="med" data-id="${esc(m.id)}"><div><b>${esc(m.name)} ${esc(m.dose)}</b><p class="muted">${m.w.map(w => fmt(toM(w.s)) + (m.vary ? '–' + fmt(toM(w.e)) : '')).join(', ')} · ${m.vary ? 'varies daily' : 'same time daily'}${m.note ? ' · ' + esc(m.note) : ''}</p>${sup(m)}${flag(m)}</div><span class="medb">${about(m)}<button class="btn ghost small" data-e="${esc(m.id)}">Edit</button></span></div>`).join('')
+  $('#meds').innerHTML = daily.map(m => `<div class="med" data-id="${esc(m.id)}"><div><b>${esc(m.name)} ${esc(m.sch && m.sch.t === 'taper' ? (onDay(m, today()) || { dose: m.dose }).dose : m.dose)}</b><p class="muted">${m.w.map(w => fmt(toM(w.s)) + (m.vary ? '–' + fmt(toM(w.e)) : '')).join(', ')} · ${m.sch ? esc(schedText(m)) : m.vary ? 'varies daily' : 'same time daily'}${m.note ? ' · ' + esc(m.note) : ''}</p>${sup(m)}${flag(m)}</div><span class="medb">${about(m)}<button class="btn ghost small" data-e="${esc(m.id)}">Edit</button></span></div>`).join('')
     + (some.length ? `<h2 class="medh">Sometimes I take</h2><p class="muted" style="margin:2px 0 0">No reminders, and they don't count toward your streak.</p>` + some.map(m => {
       const last = lastTook(m.id), recent = last && Date.now() - last.at < 15 * 60000;
       return `<div class="med" data-id="${esc(m.id)}"><div><b>${esc(m.name)} ${esc(m.dose)}</b><p class="muted">${last ? 'Last taken ' + esc(last.text) : 'None logged yet'}${m.note ? ' · ' + esc(m.note) : ''}</p>${sup(m)}${flag(m)}</div><span class="medb">${recent ? `<button class="btn ghost small" data-untook="${esc(m.id)}" aria-label="Undo taking ${esc(m.name)}">Undo</button>` : `<button class="btn small" data-took="${esc(m.id)}" aria-label="Took one ${esc(m.name)}">Took one</button>`}<button class="btn ghost small" data-e="${esc(m.id)}">Edit</button></span></div>`;
@@ -250,6 +292,7 @@ function openForm(id, prefill) {
   const c0 = m.supply ? (m.supply.at ? supplyOf(m) : { left: m.supply.n, refills: m.supply.refills, qty: m.supply.qty }) : null;
   const sv = { left: c0 ? c0.left : '', per: m.supply?.per || 1, refills: c0?.refills ?? '', qty: c0?.qty ?? '' };
   formSupply = c0;
+  const sc = { from: (m.sch && m.sch.from) || today(), days: (m.sch && m.sch.days) || [1, 3, 5], steps: (m.sch && m.sch.steps) || [{ dose: '', days: 7, n: '' }, { dose: '', days: 7, n: '' }] };
   const f = $('#form'); f.hidden = false; document.body.classList.add('noscroll');
   const rows = (n, vary) => Array.from({ length: n }, (_, i) => {
     const w = m.w[i] || { s: ['08:00', '13:00', '20:00'][i], e: ['10:00', '15:00', '22:00'][i] };
@@ -261,7 +304,10 @@ function openForm(id, prefill) {
   ${prefill && (prefill.read?.length || prefill.unsure) ? `<p class="readnote">⚠︎ Some details were read from your label's photo. Check the highlighted ones against the bottle.</p>` : ''}
   <label for="fn">Name</label><input id="fn" value="${esc(m.name)}" autocomplete="off" required>
   <div class="row"><div><label for="fd">Dose</label><input id="fd" value="${esc(m.dose)}" placeholder="${prefill && prefill.unsure ? 'Check your label' : '50 mg'}" autocomplete="off">${prefill && prefill.unsure ? `<p class="fhint">We read "${esc(prefill.unsure)}", but ${esc(m.name)} doesn't come in that strength. ${m.dose ? 'It most likely says ' + esc(m.dose) + ': check the label.' : 'Type it from the label.'}</p>` : ''}</div><div><label for="fx">Note</label><input id="fx" value="${esc(m.note)}" placeholder="With food" autocomplete="off"></div></div>
-  <label for="fsch">Schedule</label><select id="fsch"><option value="0">Every day</option><option value="1">Only sometimes, no reminders</option></select>
+  <label for="fsch">Schedule</label><select id="fsch"><option value="0">Every day</option><option value="alt">Every other day</option><option value="week">Certain days of the week</option><option value="taper">Tapering dose</option><option value="1">Only sometimes, no reminders</option></select>
+  <div id="fx-alt" class="fextra"><label for="fstart">First dose day</label><input type="date" id="fstart" value="${esc(sc.from)}"><p class="muted">Then every second day after it.</p></div>
+  <div id="fx-week" class="fextra"><span class="lbl" id="fdaysl">On these days</span><div class="days" role="group" aria-labelledby="fdaysl">${DAYN.map((d, i) => `<label class="day"><input type="checkbox" value="${i}"${sc.days.includes(i) ? ' checked' : ''}><span>${d}</span></label>`).join('')}</div></div>
+  <div id="fx-taper" class="fextra"><label for="fstart2">Start</label><input type="date" id="fstart2" value="${esc(sc.from)}"><p class="muted">Each step: the dose, how many days, and pills per dose (if it changes). Reminders stop after the last step.</p><div id="fsteps"></div><button class="btn ghost small" type="button" id="faddstep">Add a step</button></div>
   <p class="muted fprn" id="fprn">For things like a pain reliever you take now and then. It won't remind you or count toward your streak, and it's still checked against your other meds.</p>
   <div id="fsched"><label for="fv">Reminder time</label><select id="fv"><option value="1">Varies within a window</option><option value="0">Same time every day</option></select>
   <label for="fk">Doses per day</label><select id="fk"><option>1</option><option>2</option><option>3</option></select>
@@ -272,8 +318,10 @@ function openForm(id, prefill) {
   <p class="muted">Counts down each time you tap Taken. Today reminds you about a week before you run out.</p>
   ${S.meds.some(x => x.id === id) ? '<div class="acts"><button class="btn danger" type="button" id="fdel">Delete this med</button></div>' : ''}</div>`;
   $('#fv').value = m.vary ? '1' : '0'; $('#fk').value = String(Math.max(1, m.w.length));
-  $('#fsch').value = m.prn ? '1' : '0';
-  const sched = () => { const p = $('#fsch').value === '1'; $('#fsched').hidden = p; $('#fprn').hidden = !p; };
+  $('#fsch').value = m.prn ? '1' : m.sch ? m.sch.t : '0';
+  const sched = () => { const v = $('#fsch').value, p = v === '1'; $('#fsched').hidden = p; $('#fprn').hidden = !p; for (const t of ['alt', 'week', 'taper']) $('#fx-' + t).hidden = v !== t; };
+  steps = sc.steps.map(x => ({ ...x })); drawSteps();
+  $('#faddstep').onclick = () => { readSteps(); const l = steps[steps.length - 1]; steps.push({ dose: '', days: l ? l.days : 7, n: '' }); drawSteps(); $('#fsd' + (steps.length - 1)).focus(); };
   sched(); $('#fsch').onchange = sched;
   const redraw = () => { $('#fw').innerHTML = rows(+$('#fk').value, $('#fv').value === '1'); };
   redraw();
@@ -290,10 +338,21 @@ function openForm(id, prefill) {
   f.scrollTop = 0;
   if (!id && !prefill) $('#fn').focus(); // only for a brand-new med typed by hand
 }
+// Taper steps in the form
+let steps = [];
+function drawSteps() {
+  $('#fsteps').innerHTML = steps.map((x, i) => `<div class="step"><span class="stepn">${i + 1}</span><div><label for="fsd${i}">Dose</label><input id="fsd${i}" value="${esc(x.dose)}" placeholder="${['40 mg', '30 mg', '20 mg', '10 mg'][i] || '5 mg'}" autocomplete="off"></div><div><label for="fsn${i}">Days</label><input id="fsn${i}" type="number" inputmode="numeric" min="1" max="365" value="${esc(x.days)}"></div><div><label for="fsp${i}">Pills</label><input id="fsp${i}" type="number" inputmode="numeric" min="1" max="20" value="${esc(x.n ?? '')}" placeholder="–"></div>${steps.length > 1 ? `<button class="barbtn stepx" type="button" data-rmstep="${i}" aria-label="Remove step ${i + 1}">✕</button>` : '<span></span>'}</div>`).join('');
+  for (const b of $('#fsteps').querySelectorAll('[data-rmstep]')) b.onclick = () => { readSteps(); steps.splice(+b.dataset.rmstep, 1); drawSteps(); };
+}
+function readSteps() { steps = steps.map((_, i) => ({ dose: $('#fsd' + i).value.trim(), days: Math.max(1, Math.min(365, Math.round(+$('#fsn' + i).value || 1))), n: +$('#fsp' + i).value > 0 ? Math.round(+$('#fsp' + i).value) : null })); }
 function closeForm() { $('#form').hidden = true; document.body.classList.remove('noscroll'); }
 $('#form').addEventListener('submit', e => {
   e.preventDefault();
-  const prn = $('#fsch').value === '1';
+  const kind = $('#fsch').value, prn = kind === '1';
+  let sch = null;
+  if (kind === 'alt') sch = { t: 'alt', from: $('#fstart').value || today() };
+  if (kind === 'week') { const days = [...document.querySelectorAll('#fx-week input:checked')].map(i => +i.value); if (!days.length) { toast('Pick at least one day.'); return; } sch = { t: 'week', days }; }
+  if (kind === 'taper') { readSteps(); const st = steps.filter(x => x.dose || x.n); if (!st.length) { toast('Add the dose for at least one step.'); $('#fsd0').focus(); return; } sch = { t: 'taper', from: $('#fstart2').value || today(), steps: st }; }
   const n = prn ? 0 : +$('#fk').value, vary = $('#fv').value === '1', w = [];
   for (let i = 0; i < n; i++) {
     const s = $('#ws' + i).value || '08:00';
@@ -304,6 +363,7 @@ $('#form').addEventListener('submit', e => {
   const old = S.meds.find(x => x.id === editing);
   const m = { id: editing || 'm' + Date.now().toString(36), name: $('#fn').value.trim() || 'Medication', dose: $('#fd').value.trim(), note: $('#fx').value.trim(), vary, w, added: old ? old.added : today() };
   if (prn) m.prn = true;
+  if (sch) m.sch = sch;
   const num = id => { const v = $(id).value.trim(); return v === '' || isNaN(+v) ? null : Math.max(0, Math.round(+v)); };
   const q = num('#fq');
   if (q != null) {
@@ -377,8 +437,22 @@ $('#scanbtn').onclick = () => window.DDScan && DDScan.open();
 $('#checkbtn').onclick = () => window.DDScan && DDScan.check();
 $('#add').onclick = () => openForm(null);
 
+// On an iPhone Home Screen app, every change to the URL's #hash makes iOS forget the camera permission,
+// so it asks again each time the camera opens. There, switch screens without touching the URL.
+const STANDALONE = navigator.standalone === true || matchMedia('(display-mode: standalone)').matches;
+const VIEWS = ['today', 'garden', 'meds', 'settings'];
+let here = VIEWS.includes(location.hash.slice(1)) ? location.hash.slice(1) : 'today';
+function go(v) {
+  if (!STANDALONE) { if (location.hash !== '#' + v) location.hash = '#' + v; else route(); return; }
+  here = v; route();
+}
+document.addEventListener('click', e => {
+  const a = STANDALONE && e.target.closest('a[href^="#"]'), v = a && a.getAttribute('href').slice(1);
+  if (VIEWS.includes(v)) { e.preventDefault(); go(v); }
+});
 function route() {
-  const v = ['today', 'garden', 'meds', 'settings'].includes(location.hash.slice(1)) ? location.hash.slice(1) : 'today';
+  if (!STANDALONE) here = VIEWS.includes(location.hash.slice(1)) ? location.hash.slice(1) : 'today';
+  const v = here;
   for (const s of document.querySelectorAll('.view')) s.hidden = s.id !== 'v-' + v;
   for (const a of document.querySelectorAll('.tab')) { if (a.dataset.v === v) a.setAttribute('aria-current', 'page'); else a.removeAttribute('aria-current'); }
   render(v);
@@ -403,9 +477,11 @@ window.DD = {
   toast: m => toast(m),
   today: () => today(),
   doneToday: () => isDone(today()),
-  show: v => { location.hash = '#' + v; },
+  show: v => go(v),
+  view: () => curView(),
   update(fn) { fn(S); save(); },
-  openMedForm(prefill) { if (location.hash !== '#meds') location.hash = '#meds'; setTimeout(() => openForm(null, prefill), 60); },
+  _test: { onDay: (m, k) => onDay(m, k), schedText: (m, k) => schedText(m, k), dosesFor: k => dosesFor(k).map(x => ({ key: x.key, dose: x.dose })), supplyOf: id => supplyOf(S.meds.find(m => m.id === id)), addDays, today },
+  openMedForm(prefill) { if (curView() !== 'meds') go('meds'); setTimeout(() => openForm(null, prefill), 60); },
   setLabel(id, label) { const m = S.meds.find(x => x.id === id); if (!m) return; m.label = label; S.medsAt = Date.now(); save(); if (curView() === 'meds') renderMeds(); },
 };
 

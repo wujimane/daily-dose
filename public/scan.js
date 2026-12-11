@@ -546,13 +546,21 @@ async function fromPhoto(file) {
 
 // ---- live camera: reads barcodes as you point; "Read the label" reads the text of the current view ----
 let cam = null; // { stream, timer }
+// The phone's own permission, not the app's Settings screen.
+function camError(e) {
+  if (e && e.name === 'NotFoundError') return 'No camera was found on this device. Use a photo instead.';
+  if (e && (e.name === 'NotReadableError' || e.name === 'AbortError')) return 'The camera is busy in another app. Close it and try again, or use a photo instead.';
+  const ios = /iPhone|iPad|iPod/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+  return ios ? 'Camera access was blocked. Tap Open camera again and choose Allow. If it doesn\'t ask, open the iPhone Settings app → Safari → Camera (under Apps on iOS 18 and later) and choose Ask. Or use a photo instead.'
+    : 'Camera access was blocked. Allow the camera for this site in your browser\'s site settings (the icon next to the address), then try again. Or use a photo instead.';
+}
 async function startCam() {
   if (cam) return;
   const box = $('#sc-cam'), v = $('#sc-v');
   if (!navigator.mediaDevices?.getUserMedia) { state.err = 'This browser can\'t use the camera here. Use a photo instead.'; update(); return; }
   let stream;
   try { stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: 'environment', width: { ideal: 1920 }, height: { ideal: 1080 } }, audio: false }); }
-  catch (e) { state.err = 'Camera access is off. Allow the camera for Daily Dose in Settings, or use a photo instead.'; update(); return; }
+  catch (e) { state.err = camError(e); update(); return; }
   if (!$('#sc-v')) { stream.getTracks().forEach(t => t.stop()); return; } // sheet closed meanwhile
   cam = { stream, timer: 0, lastHint: 0, reads: 0 };
   v.srcObject = stream; box.hidden = false; $('#sc-start').hidden = true;
