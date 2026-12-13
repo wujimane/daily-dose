@@ -268,3 +268,4 @@ input.fromlabel{border:2px solid #c77700;background:#fffaf0;color:#13221a}
 .med>.cnt span{flex-basis:100%}
 .med>.cnt button{flex:1}
 .dadd input,.dadd select,.dctl input{color:var(--ink)}
+.med:has(>.cnt)>div:first-child{flex:1 1 0;min-width:0}

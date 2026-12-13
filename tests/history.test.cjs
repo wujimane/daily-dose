@@ -80,19 +80,22 @@ const SHOTS = process.env.SHOTS || require('os').tmpdir();
   // Sometimes I take: how many
   await p.evaluate(() => DD.update(S => { S.meds.push({ id: 'ma', name: 'Advil', dose: '200 mg', note: '', vary: false, w: [], prn: true, added: '2020-01-01', supply: { n: 20, at: Date.now() - 60000, per: 1 } }); S.medsAt = Date.now(); }));
   await p.goto(BASE + '/#meds'); await p.waitForTimeout(300);
-  ok(await p.textContent('[data-took="ma"]') === 'Took 1', 'first time the button says Took 1');
+  ok(await p.textContent('[data-took="ma"]') === 'Taken', 'the button says Taken');
   await p.click('[data-took="ma"]'); await p.waitForTimeout(200);
   ok(await p.isVisible('.cnt [data-n="1"][aria-pressed="true"]'), 'after tapping, How many? shows 1 to 6 with 1 picked');
   await p.click('.cnt [data-n="3"]'); await p.waitForTimeout(200);
   const left = await p.evaluate(() => DD._test.supplyOf('ma').left);
-  ok(/Last taken 3 at/.test(await p.textContent('.med[data-id="ma"]')) && left === 17, 'picking 3 logs 3 and the supply drops by 3: ' + left);
+  ok(/Last taken .* · 3 doses/.test(await p.textContent('.med[data-id="ma"]')) && left === 17, 'picking 3 logs 3 and the supply drops by 3: ' + left);
   ok(await p.evaluate(() => document.activeElement?.dataset.n === '3'), 'focus stays on the picked number');
   await p.screenshot({ path: SHOTS + '/h4-howmany.png' });
   await p.click('[data-untook="ma"]'); await p.waitForTimeout(200);
   ok(await p.evaluate(() => DD._test.supplyOf('ma').left) === 20, 'Undo puts all 3 back');
   await p.evaluate(([k]) => DD.update(S => { S.prnLog[k] = { ma: [600] }; S.prnN = { [k]: { ma: { 600: 2 } } }; }), [d1]);
   await p.waitForTimeout(300); await p.reload(); await p.waitForTimeout(600);
-  ok(await p.textContent('[data-took="ma"]') === 'Took 2', 'next time the button offers the count used last time');
+  ok(await p.textContent('[data-took="ma"]') === 'Taken' && /2 doses/.test(await p.getAttribute('[data-took="ma"]', 'aria-label')), 'next time Taken logs the count used last time');
+  await p.click('[data-took="ma"]'); await p.waitForTimeout(200);
+  ok(await p.isVisible('.cnt [data-n="2"][aria-pressed="true"]'), 'and the picker starts at that count');
+  await p.click('[data-untook="ma"]'); await p.waitForTimeout(200);
 
   // Log a Sometimes dose on a past day
   await p.goto(BASE + '/#garden'); await p.click(`[data-day="${d2}"]`); await p.waitForSelector('#dmed');

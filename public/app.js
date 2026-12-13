@@ -260,9 +260,9 @@ function renderMeds() {
   $('#meds').innerHTML = daily.map(m => `<div class="med" data-id="${esc(m.id)}"><div><b>${esc(m.name)} ${esc(m.sch && m.sch.t === 'taper' ? (onDay(m, today()) || { dose: m.dose }).dose : m.dose)}</b><p class="muted">${m.w.map(w => fmt(toM(w.s)) + (m.vary ? '–' + fmt(toM(w.e)) : '')).join(', ')} · ${m.sch ? esc(schedText(m)) : m.vary ? 'varies daily' : 'same time daily'}${m.note ? ' · ' + esc(m.note) : ''}</p>${sup(m)}${flag(m)}</div><span class="medb">${about(m)}<button class="btn ghost small" data-e="${esc(m.id)}">Edit</button></span></div>`).join('')
     + (some.length ? `<h2 class="medh">Sometimes I take</h2><p class="muted" style="margin:2px 0 0">No reminders, and they don't count toward your streak.</p>` + some.map(m => {
       const last = lastTook(m.id), recent = last && Date.now() - last.at < 15 * 60000;
-      const u = usual(m.id);
-      const pick = recent ? `<div class="cnt" role="group" aria-label="How many ${esc(m.name)} did you take?"><span>How many?</span>${[1, 2, 3, 4, 5, 6].map(n => `<button type="button" data-cnt="${esc(m.id)}" data-n="${n}" aria-pressed="${n === last.n}">${n}</button>`).join('')}</div>` : '';
-      return `<div class="med" data-id="${esc(m.id)}"><div><b>${esc(m.name)} ${esc(m.dose)}</b><p class="muted">${last ? 'Last taken ' + esc(last.text) : 'None logged yet'}${m.note ? ' · ' + esc(m.note) : ''}</p>${sup(m)}${flag(m)}</div><span class="medb">${recent ? `<button class="btn ghost small" data-untook="${esc(m.id)}" aria-label="Undo taking ${esc(m.name)}">Undo</button>` : `<button class="btn small" data-took="${esc(m.id)}" aria-label="Took ${u} ${esc(m.name)}">Took ${u}</button>`}<button class="btn ghost small" data-e="${esc(m.id)}">Edit</button></span>${pick}</div>`;
+      const u = usual(m.id); // Taken logs the number you took last time; the picker below changes it
+      const pick = recent ? `<div class="cnt" role="group" aria-label="How many doses of ${esc(m.name)}?"><span>How many doses?</span>${[1, 2, 3, 4, 5, 6].map(n => `<button type="button" data-cnt="${esc(m.id)}" data-n="${n}" aria-pressed="${n === last.n}">${n}</button>`).join('')}</div>` : '';
+      return `<div class="med" data-id="${esc(m.id)}"><div><b>${esc(m.name)} ${esc(m.dose)}</b><p class="muted">${last ? 'Last taken ' + esc(last.text) : 'None logged yet'}${m.note ? ' · ' + esc(m.note) : ''}</p>${sup(m)}${flag(m)}</div><span class="medb">${recent ? `<button class="btn ghost small" data-untook="${esc(m.id)}" aria-label="Undo taking ${esc(m.name)}">Undo</button>` : `<button class="btn small" data-took="${esc(m.id)}" aria-label="Taken: ${esc(m.name)}${u > 1 ? ', ' + u + ' doses' : ''}">Taken</button>`}<button class="btn ghost small" data-e="${esc(m.id)}">Edit</button></span>${pick}</div>`;
     }).join('') : '')
     || '<div class="empty" style="margin-top:0"><h3>No meds yet</h3><p class="muted" style="margin:0">Scan a bottle or add one by hand to get started.</p></div>';
 }
@@ -274,7 +274,6 @@ function setCnt(d, id, mm, n) {
   if (n > 1) x[mm] = n; else delete x[mm];
   if (!Object.keys(x).length) delete day[id]; if (!Object.keys(day).length) delete S.prnN[d];
 }
-const fmtCount = (n, mm) => (n > 1 ? n + ' at ' : '') + fmt(mm);
 function lastTook(id) {
   const days = Object.keys(S.prnLog || {}).sort().reverse();
   for (const d of days) {
@@ -282,7 +281,7 @@ function lastTook(id) {
     const mm = Math.max(...ts), n = cnt(d, id, mm), at = parseKey(d).getTime() + mm * 60000, t = today();
     const when = d === t ? 'today' : d === addDays(t, -1) ? 'yesterday' : parseKey(d).toLocaleDateString(undefined, { month: 'short', day: 'numeric' });
     const ago = d === t ? Math.floor((nowM() - mm) / 60) : -1, total = ts.reduce((a, x) => a + cnt(d, id, x), 0);
-    return { d, mm, n, at, text: `${fmtCount(n, mm)} ${when}${ago >= 1 ? ` (${ago} h ago)` : ''}${d === t && total > n ? ` · ${total} today` : ''}` };
+    return { d, mm, n, at, text: `${fmt(mm)} ${when}${ago >= 1 ? ` (${ago} h ago)` : ''}${n > 1 ? ` · ${n} doses` : ''}${d === t && total > n ? ` · ${total} today` : ''}` };
   }
   return null;
 }
@@ -295,7 +294,7 @@ function took(id, undo) {
     const n = usual(id), mm = nowM(), a = day[id] = day[id] || [];
     if (a.includes(mm)) setCnt(t, id, mm, cnt(t, id, mm) + n); else { a.push(mm); setCnt(t, id, mm, n); }
   }
-  save(); renderMeds(); toast(undo ? 'Removed.' : 'Logged. Change how many, or undo, for 15 minutes.');
+  save(); renderMeds(); toast(undo ? 'Removed.' : 'Logged.');
 }
 function setTook(id, n) {
   const l = lastTook(id); if (!l) return;
