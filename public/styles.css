@@ -46,6 +46,7 @@ h3{font-family:Fredoka,Figtree,sans-serif;font-size:20px;margin:0 0 4px}
 .badges{display:flex;flex-wrap:wrap;gap:8px}
 .bd{width:50px;height:50px;border-radius:50%;display:grid;place-items:center;font:700 16px Fredoka,sans-serif;background:#00000014;color:#ffffffe6;border:2px dashed #ffffff80}
 .bd.on{background:#ffd34d;color:#5a3d00;border:2px solid #fff}
+.bd.was{border:2px solid #ffffffcc}
 .bar{height:10px;background:#ffffff2a;border-radius:99px;overflow:hidden;margin-top:8px}.bar i{display:block;height:100%;background:#ffd34d;transition:width .5s}
 .muted{color:var(--mute)}
 .plan{list-style:none;margin:14px 0 0;padding:0}

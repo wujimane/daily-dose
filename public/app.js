@@ -218,9 +218,10 @@ function renderToday() {
     ? `<div class="ic">✓</div><div><span>Today</span><p><b>Nothing left today</b></p><p>Your plant is happy. See you tomorrow.</p></div>`
     : `<div class="ic">+</div><div><span>Get started</span><p><b>No meds yet</b></p><p>Add one on the Meds tab to start your streak.</p></div>`;
   const nextM = MILES.find(m => m > cur) || MILES[MILES.length - 1], prevM = [...MILES].reverse().find(m => m <= cur) || 0;
-  $('#badges').innerHTML = MILES.map(m => `<span class="bd ${best >= m ? 'on' : ''}" title="${m}-day badge">${m}</span>`).join('');
+  // Lit = your current streak has reached it. A badge you reached before a break keeps a plain ring until you get back there.
+  $('#badges').innerHTML = MILES.map(m => `<span class="bd ${cur >= m ? 'on' : best >= m ? 'was' : ''}" title="${m}-day badge${cur >= m ? '' : best >= m ? ': reached before, not on this streak' : ''}">${m}</span>`).join('');
   $('#prog').style.width = (cur >= 365 ? 100 : Math.min(100, (cur - prevM) / (nextM - prevM) * 100)) + '%';
-  $('#progT').textContent = cur >= 365 ? 'Every badge earned.' : (nextM - cur) + ' more day' + (nextM - cur === 1 ? '' : 's') + ' to your ' + nextM + '-day badge';
+  $('#progT').textContent = cur >= 365 ? 'Every badge earned.' : (nextM - cur) + ' more day' + (nextM - cur === 1 ? '' : 's') + (best >= nextM ? ' to get back to ' + nextM + ' days' : ' to your ' + nextM + '-day badge');
   plant(cur);
   $('#plan').innerHTML = ds.map(x => {
     const tk = lg[x.key];

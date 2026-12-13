@@ -61,6 +61,12 @@ const SHOTS = process.env.SHOTS || require('os').tmpdir();
   await p.click('#rep-x');
   const rowsAfter = await p.textContent('#g-days');
   ok(/0 of 1 taken/.test(rowsAfter), 'the list updates after closing');
+  // After a break, milestones follow the current streak (2), not the best (4)
+  await p.goto(BASE + '/#today'); await p.waitForTimeout(400);
+  const ms = await p.evaluate(() => ({ on: [...document.querySelectorAll('.bd.on')].map(b => b.textContent), was: [...document.querySelectorAll('.bd.was')].map(b => b.textContent), t: document.querySelector('#progT').textContent }));
+  ok(ms.on.length === 0 && ms.was.join() === '3' && ms.t === '1 more day to get back to 3 days', 'after a break the 3-day badge is not lit and the text agrees: ' + JSON.stringify(ms));
+  await p.screenshot({ path: SHOTS + '/h5-badges.png' });
+  await p.goto(BASE + '/#garden'); await p.waitForTimeout(300);
 
   // A long streak with a freeze: one missed day is covered once a freeze exists
   await p.evaluate(([T]) => DD.update(S => {
