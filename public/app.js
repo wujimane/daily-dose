@@ -329,26 +329,48 @@ function resettle(k) {
   S.best = Math.max(S.best, S.streak);
   S.hist = Object.keys(S.days).filter(d => d <= S.lastEval && S.days[d].r).sort().slice(-120).map(d => ({ d, r: S.days[d].r }));
 }
-let daysShown = 30;
 const longDay = k => parseKey(k).toLocaleDateString(undefined, { weekday: 'long', month: 'long', day: 'numeric', year: parseKey(k).getFullYear() === new Date().getFullYear() ? undefined : 'numeric' });
 const shortDay = k => parseKey(k).toLocaleDateString(undefined, { weekday: 'short', month: 'short', day: 'numeric' });
 function firstDay() { return [...S.meds.map(m => m.added), ...Object.keys(S.days), ...Object.keys(S.log), ...Object.keys(S.prnLog || {})].filter(Boolean).sort()[0] || today(); }
 function someOn(k) { const pl = (S.prnLog || {})[k] || {}; return Object.entries(pl).flatMap(([id, ts]) => ts.map(mm => ({ id, mm, n: cnt(k, id, mm), m: S.meds.find(x => x.id === id) }))).filter(x => x.m).sort((a, b) => a.mm - b.mm); }
-function renderDays() {
-  const el = $('#g-days'); if (!el) return;
-  const t = today(), first = firstDay(); let k = t, i = 0, h = '';
-  for (; k >= first && i < daysShown; k = addDays(k, -1), i++) {
-    const ds = dosesFor(k), lg = S.log[k] || {}, tk = ds.filter(x => lg[x.key] != null).length, so = someOn(k), r = S.days[k] && S.days[k].r;
-    if (!ds.length && !so.length) continue;
-    const st = ds.length ? (tk === ds.length ? `All ${ds.length} taken` : `${tk} of ${ds.length} taken`) + (r === 'f' ? ' · freeze used' : '') : '';
-    const sm = so.length ? so.reduce((a, x) => a + x.n, 0) + ' sometimes' : '';
-    h += `<button class="dayrow ${!ds.length || tk === ds.length ? 'ok' : k === t ? '' : r === 'f' ? 'frz' : 'miss'}" data-day="${k}"><span class="dd">${k === t ? 'Today' : esc(shortDay(k))}</span><span class="ds">${esc([st, sm].filter(Boolean).join(' · '))}</span><span class="chev" aria-hidden="true">›</span></button>`;
-  }
-  el.innerHTML = h || '<p class="muted" style="margin:0">Your days will show up here once you add a med.</p>';
-  $('#g-more').hidden = k < first;
+// The calendar: one month at a time, a dot per med each day (filled = taken, hollow = missed), tap a day for details.
+const DOTC = ['#1f7a45', '#2f6fd6', '#c2410c', '#8b3fc7', '#0f8c8c', '#b8860b', '#c0306a', '#5b6b61'];
+const medColor = id => { const i = S.meds.findIndex(m => m.id === id); return DOTC[(i < 0 ? 0 : i) % DOTC.length]; };
+let calY = null, calM = null;
+function dayMeds(k) {
+  const ds = dosesFor(k), lg = S.log[k] || {}, by = new Map();
+  for (const x of ds) { const e = by.get(x.m.id) || { m: x.m, n: 0, k: 0 }; e.n++; if (lg[x.key] != null) e.k++; by.set(x.m.id, e); }
+  for (const x of someOn(k)) { const e = by.get(x.id) || { m: x.m, n: 0, k: 0, some: 0 }; e.some = (e.some || 0) + x.n; by.set(x.id, e); }
+  return [...by.values()];
 }
-$('#g-more').onclick = () => { daysShown += 30; renderDays(); };
-$('#g-days').addEventListener('click', e => { const b = e.target.closest('[data-day]'); if (b) openDay(b.dataset.day); });
+function renderDays() {
+  const el = $('#g-cal'); if (!el) return;
+  const t = today(), first = firstDay(), now = parseKey(t);
+  if (calY == null) { calY = now.getFullYear(); calM = now.getMonth(); }
+  const start = new Date(calY, calM, 1), days = new Date(calY, calM + 1, 0).getDate();
+  const firstK = dkey(start), lastK = dkey(new Date(calY, calM, days));
+  const canPrev = firstK > first, canNext = lastK < t;
+  let cells = '';
+  for (let i = 0; i < start.getDay(); i++) cells += '<span class="cd pad" aria-hidden="true"></span>';
+  for (let d = 1; d <= days; d++) {
+    const k = dkey(new Date(calY, calM, d));
+    if (k > t || k < first) { cells += `<span class="cd off" aria-hidden="true"><b>${d}</b></span>`; continue; }
+    const ms = dayMeds(k), sched = ms.filter(e => e.n), all = sched.length && sched.every(e => e.k === e.n), r = S.days[k] && S.days[k].r;
+    const cls = k === t ? 'now' : !sched.length ? '' : all ? 'ok' : r === 'f' ? 'frz' : 'miss';
+    const dots = ms.slice(0, 6).map(e => { const on = e.n ? e.k === e.n : true, part = e.n && e.k > 0 && e.k < e.n; return `<i class="${on ? 'on' : part ? 'part' : ''}${e.n ? '' : ' some'}" style="--c:${medColor(e.m.id)}"></i>`; }).join('');
+    const say = ms.map(e => e.n ? `${e.m.name} ${e.k === e.n ? 'taken' : e.k ? e.k + ' of ' + e.n + ' taken' : 'missed'}` : `${e.m.name} ×${e.some}`).join(', ');
+    cells += `<button class="cd ${cls}" data-day="${k}" aria-label="${esc(longDay(k) + (say ? ': ' + say : ': nothing scheduled'))}"><b>${d}</b><span class="dots">${dots}</span></button>`;
+  }
+  const used = S.meds.filter(m => Object.keys(S.log).some(k => k >= firstK && k <= lastK && Object.keys(S.log[k]).some(x => x.startsWith(m.id + '-'))) || dosesFor(t).some(x => x.m.id === m.id) || Object.keys(S.prnLog || {}).some(k => k >= firstK && k <= lastK && (S.prnLog[k][m.id] || []).length));
+  el.innerHTML = `<div class="cal-h"><button class="barbtn calnav" type="button" data-cal="-1" aria-label="Previous month"${canPrev ? '' : ' disabled'}>‹</button><b id="cal-t">${start.toLocaleDateString(undefined, { month: 'long', year: 'numeric' })}</b><button class="barbtn calnav" type="button" data-cal="1" aria-label="Next month"${canNext ? '' : ' disabled'}>›</button></div>
+    <div class="cal-w" aria-hidden="true">${['S', 'M', 'T', 'W', 'T', 'F', 'S'].map(x => `<span>${x}</span>`).join('')}</div>
+    <div class="cal-g" role="group" aria-labelledby="cal-t">${cells}</div>
+    ${used.length ? `<div class="cal-k">${used.map(m => `<span><i style="--c:${medColor(m.id)}"></i>${esc(m.name)}</span>`).join('')}</div>` : ''}`;
+}
+$('#g-cal').addEventListener('click', e => {
+  const n = e.target.closest('[data-cal]'); if (n) { calM += +n.dataset.cal; if (calM < 0) { calM = 11; calY--; } if (calM > 11) { calM = 0; calY++; } renderDays(); $(`[data-cal="${n.dataset.cal}"]`)?.focus(); return; }
+  const b = e.target.closest('[data-day]'); if (b) openDay(b.dataset.day);
+});
 const hhmm = m => String(Math.floor(m / 60)).padStart(2, '0') + ':' + String(m % 60).padStart(2, '0');
 function openDay(k, note) {
   const el = $('#rep'), t = today(), ds = dosesFor(k), lg = S.log[k] || {}, so = someOn(k), prn = S.meds.filter(m => m.prn);

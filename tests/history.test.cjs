@@ -35,13 +35,18 @@ const SHOTS = process.env.SHOTS || require('os').tmpdir();
   ok(st.streak === 1 && st.days[d2].r === 'm', 'settled: the forgotten day broke the streak: ' + st.streak);
   ok(st.keptOld === 4, 'dose log is no longer cut at 90 days');
 
-  await p.goto(BASE + '/#garden'); await p.waitForSelector('#g-days .dayrow');
-  const rows = await p.evaluate(() => [...document.querySelectorAll('#g-days .dayrow')].map(r => r.className + ' | ' + r.textContent.replace(/\s+/g, ' ')));
-  ok(rows.some(r => /miss/.test(r) && /0 of 1 taken/.test(r)) && rows.filter(r => /All 1 taken/.test(r)).length === 3, 'Day by day lists each day: ' + rows.slice(0, 5).join(' ; '));
+  // The calendar shows one month; go back a month when a test day falls in the previous one.
+  const show = async k => { for (let i = 0; i < 3 && !(await p.$(`[data-day="${k}"]`)); i++) await p.click('[data-cal="-1"]'); };
+  await p.goto(BASE + '/#garden'); await p.waitForSelector('#g-cal .cd'); await show(d4);
+  const cell = k => p.evaluate(k => { const b = document.querySelector(`[data-day="${k}"]`); return b ? b.className + ' | ' + b.getAttribute('aria-label') + ' | ' + [...b.querySelectorAll('.dots i')].map(i => i.className || 'hollow').join() : null; }, k);
+  const rows = [await cell(d4), await cell(d3), await cell(d2), await cell(d1)];
+  ok(/miss/.test(rows[2]) && /Metformin missed/.test(rows[2]) && /hollow/.test(rows[2]) && [0, 1, 3].every(i => /cd ok/.test(rows[i]) && /Metformin taken/.test(rows[i]) && /\bon\b/.test(rows[i])), 'calendar: a filled dot on taken days, a hollow one on the missed day: ' + rows.join(' ; '));
+  ok(/Metformin/.test(await p.textContent('.cal-k')), 'the calendar has a key of med colors');
+  ok(await p.evaluate(() => { const g = document.querySelector('#g-cal'), y = [...document.querySelectorAll('#v-garden h2')].find(h => /Earlier this year/.test(h.textContent)); return !!(g.compareDocumentPosition(y) & Node.DOCUMENT_POSITION_FOLLOWING); }), 'the calendar sits above the year view');
   await p.screenshot({ path: SHOTS + '/h1-days.png', fullPage: false });
 
   // Log the forgotten dose
-  await p.click(`[data-day="${d2}"]`); await p.waitForSelector('#rep:not([hidden]) [data-dtake]');
+  await show(d2); await p.click(`[data-day="${d2}"]`); await p.waitForSelector('#rep:not([hidden]) [data-dtake]');
   await p.screenshot({ path: SHOTS + '/h2-day.png' });
   await p.click('[data-dtake]'); await p.waitForTimeout(300);
   st = await p.evaluate(([d2]) => { const S = DD.get(); return { streak: S.streak, r: S.days[d2].r, t: S.log[d2]['mh-0'], h: S.hist.map(x => x.r).join('') }; }, [d2]);
@@ -54,13 +59,12 @@ const SHOTS = process.env.SHOTS || require('os').tmpdir();
   await p.click('#rep-x'); await p.waitForTimeout(200);
 
   // Undo a wrong tap on another day
-  await p.click(`[data-day="${d3}"]`); await p.waitForSelector('#rep:not([hidden]) [data-dun]');
+  await show(d3); await p.click(`[data-day="${d3}"]`); await p.waitForSelector('#rep:not([hidden]) [data-dun]');
   await p.click('[data-dun]'); await p.waitForTimeout(300);
   st = await p.evaluate(([d3]) => { const S = DD.get(); return { streak: S.streak, r: S.days[d3].r, has: S.log[d3] && S.log[d3]['mh-0'] }; }, [d3]);
   ok(st.streak === 2 && st.r === 'm' && st.has == null, 'undoing a past dose breaks the streak there: ' + JSON.stringify(st));
   await p.click('#rep-x');
-  const rowsAfter = await p.textContent('#g-days');
-  ok(/0 of 1 taken/.test(rowsAfter), 'the list updates after closing');
+  ok(/Metformin missed/.test(await cell(d3)), 'the calendar updates after closing');
   // After a break, milestones follow the current streak (2), not the best (4)
   await p.goto(BASE + '/#today'); await p.waitForTimeout(400);
   const ms = await p.evaluate(() => ({ on: [...document.querySelectorAll('.bd.on')].map(b => b.textContent), was: [...document.querySelectorAll('.bd.was')].map(b => b.textContent), t: document.querySelector('#progT').textContent }));
@@ -78,7 +82,7 @@ const SHOTS = process.env.SHOTS || require('os').tmpdir();
   st = await p.evaluate(() => { const S = DD.get(); return { streak: S.streak, fr: S.freezes, h: S.hist.map(x => x.r).join('') }; });
   ok(st.h === 'ddddddddfd' && st.streak === 9, 'setup: freeze covered day 9: ' + JSON.stringify(st));
   const k8 = await D(-2);
-  await p.goto(BASE + '/#garden'); await p.click(`[data-day="${k8}"]`); await p.click('[data-dtake]'); await p.waitForTimeout(300);
+  await p.goto(BASE + '/#garden'); await show(k8); await p.click(`[data-day="${k8}"]`); await p.click('[data-dtake]'); await p.waitForTimeout(300);
   st = await p.evaluate(() => { const S = DD.get(); return { streak: S.streak, fr: S.freezes, h: S.hist.map(x => x.r).join('') }; });
   ok(st.h === 'dddddddddd' && st.streak === 10 && st.fr === 1, 'logging it gives the freeze back: ' + JSON.stringify(st));
   await p.click('#rep-x');
@@ -104,7 +108,7 @@ const SHOTS = process.env.SHOTS || require('os').tmpdir();
   await p.click('[data-untook="ma"]'); await p.waitForTimeout(200);
 
   // Log a Sometimes dose on a past day
-  await p.goto(BASE + '/#garden'); await p.click(`[data-day="${d2}"]`); await p.waitForSelector('#dmed');
+  await p.goto(BASE + '/#garden'); await show(d2); await p.click(`[data-day="${d2}"]`); await p.waitForSelector('#dmed');
   await p.fill('#dtime', '21:30'); await p.selectOption('#dn', '2'); await p.click('[data-dadd]'); await p.waitForTimeout(200);
   ok(await p.evaluate(([k]) => JSON.stringify([DD.get().prnLog[k].ma, DD.get().prnN[k].ma]), [d2]) === '[[1290],{"1290":2}]', 'a Sometimes dose can be added to a past day, with how many');
   ok(/2 taken/.test(await p.textContent('#rep .dlist:last-of-type')), 'the day shows it');
