@@ -57,9 +57,15 @@
 - The camera is only used while the scanner is open, and frames never leave the phone.
 - On iPhone, a Home Screen web app can't keep the camera permission for good: iOS asks again after the app is restarted (and, before this fix, every time the app changed its URL). The app now switches screens without changing the URL when it runs from the Home Screen, so it asks once per launch. Apple hasn't offered a way for web apps to keep it (see WebKit bug 215884); App Store apps can.
 
-## Planned: private reminders
+## Reminders (push notifications)
 
-Push notifications will carry only a random dose ID. The service worker looks the ID up in the on-device data (IndexedDB) and builds the notification text locally. The server knows only that some account has reminders at certain times.
+- Turned on per phone in Settings. On iPhone this works only in the Home Screen app (iOS 16.4 and later).
+- The phone uploads the next 7 days of reminder times, each with a new random ID. No med name, dose or schedule goes to the server. A phone is known only by a random ID and token, not by its account, so the server can't link reminders to an email.
+- Each push is encrypted for that phone (RFC 8291) and signed with the server's VAPID key (RFC 8292), made on first use and kept in the database. The push carries only the random ID.
+- The service worker looks the ID up on the phone (IndexedDB) and writes the notification there, e.g. "Time for Fluoxetine 20 mg". Med names show on the lock screen, as with any reminder app.
+- Tapping Taken uploads a new plan, so that dose's follow-up isn't sent. The server sends due reminders every minute and deletes each row once sent. Ones more than 30 minutes late are dropped.
+- Turning reminders off, or the phone dropping its subscription, deletes the phone and its reminders on the server. Phones not heard from in 60 days are deleted.
+- Only Apple, Google, Mozilla and Microsoft push services are accepted as push addresses.
 
 ## Rules that apply (US, researched Dec 2026; not legal advice)
 

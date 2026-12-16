@@ -12,5 +12,7 @@
   "d1_databases": [
     { "binding": "DB", "database_name": "daily-dose" }
   ],
+  // Reminders: every minute, send the push notifications that are due.
+  "triggers": { "crons": ["* * * * *"] },
   "observability": { "enabled": true }
 }

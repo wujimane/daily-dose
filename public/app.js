@@ -35,8 +35,11 @@ function persist() {
   const snap = JSON.parse(JSON.stringify(S));
   const fallback = () => { try { localStorage.setItem(KEY, JSON.stringify(snap)); } catch (e) { toast('Could not save on this device.'); } };
   if (useIDB) DDStore.set('state', snap).catch(() => { useIDB = false; fallback(); }); else fallback();
+  remindChanged();
 }
 function save() { persist(); if (window.DDSync) window.DDSync.changed(); }
+// Phone reminders follow every change (a dose logged, a med edited, data synced from another phone).
+const remindChanged = () => { if (window.DDRemind) window.DDRemind.changed(); };
 
 // ---- schedule ----
 // m.sch, when set: { t: 'alt' | 'week' | 'taper', from: 'YYYY-MM-DD', days: [0-6] (weekly), steps: [{ dose, days, n }] (taper) }.
@@ -71,6 +74,32 @@ function dosesFor(k) {
     const t = m.vary ? s + Math.round(hash(k + m.id + i) * Math.max(0, e - s) / 5) * 5 : s;
     return { key: m.id + '-' + i, m, dose: o.dose, n: o.n, s, e, t: Math.min(t, e) };
   }) : []; }).sort((a, b) => a.t - b.t);
+}
+// ---- reminders: the notifications for the next week. One per dose time (doses due together share one),
+// and a follow-up S.follow minutes later. Doses already taken are left out, so tapping Taken cancels them.
+function remindPlan(days = 7) {
+  const out = [], t0 = Date.now(), fu = (S.follow || 30) * 60000;
+  for (let i = 0; i < days; i++) {
+    const k = addDays(today(), i), lg = S.log[k] || {}, by = new Map();
+    for (const x of dosesFor(k)) if (lg[x.key] == null) { if (!by.has(x.t)) by.set(x.t, []); by.get(x.t).push(x); }
+    for (const [tm, xs] of by) {
+      const d = parseKey(k), at = new Date(d.getFullYear(), d.getMonth(), d.getDate(), Math.floor(tm / 60), tm % 60).getTime();
+      const keys = xs.map(x => x.key), names = xs.map(x => (x.m.name + ' ' + (x.dose || '')).trim());
+      if (at > t0) out.push({ at, k, keys, names, f: 0 });
+      if (at + fu > t0) out.push({ at: at + fu, k, keys, names, f: 1 });
+    }
+  }
+  return out;
+}
+// Opened from a notification: Today, with those doses highlighted.
+function showDose(keys) {
+  if (curView() !== 'today') go('today');
+  setTimeout(() => {
+    const rows = keys.map(k => document.querySelector(`#plan [data-k="${CSS.escape(k)}"]`)).filter(Boolean).map(b => b.closest('li'));
+    if (!rows.length) return;
+    rows[0].scrollIntoView({ block: 'center', behavior: 'smooth' });
+    for (const r of rows) { r.classList.remove('flash'); void r.offsetWidth; r.classList.add('flash'); }
+  }, 120);
 }
 const isDone = k => { const ds = dosesFor(k), lg = S.log[k] || {}; return ds.length > 0 && ds.every(x => lg[x.key] != null); };
 
@@ -528,6 +557,7 @@ function renderSettings() {
   $('#install').hidden = !!standalone;
 }
 $('#follow').onchange = e => { S.follow = +e.target.value; save(); };
+// (Reminders panel: remind.js.)
 $('#export').onclick = () => {
   const blob = new Blob([JSON.stringify(S, null, 2)], { type: 'application/json' });
   const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = 'daily-dose-backup-' + today() + '.json';
@@ -636,12 +666,16 @@ window.DD = {
   _test: { lastTook: id => lastTook(id), onDay: (m, k) => onDay(m, k), schedText: (m, k) => schedText(m, k), dosesFor: k => dosesFor(k).map(x => ({ key: x.key, dose: x.dose })), supplyOf: id => supplyOf(S.meds.find(m => m.id === id)), addDays, today },
   // A scanned or checked med you already have opens that med (updated with what the scan found) instead of adding a second one.
   openMedForm(prefill) { if (curView() !== 'meds') go('meds'); const same = sameMed(prefill); setTimeout(() => same ? openForm(same.id, Object.assign({}, prefill, { dupe: true })) : openForm(null, prefill), 60); },
+  remindPlan: d => remindPlan(d),
+  showDose: keys => showDose(keys),
   setLabel(id, label) { const m = S.meds.find(x => x.id === id); if (!m) return; m.label = label; S.medsAt = Date.now(); save(); if (curView() === 'meds') renderMeds(); },
 };
 
 (async () => {
   await load(); rollover(); persist(); route();
   window.DD_READY = true; document.dispatchEvent(new Event('dd-ready'));
+  const q = new URLSearchParams(location.search).get('dose');
+  if (q) { history.replaceState(null, '', location.pathname + location.hash); showDose(q.split(',')); }
   setTimeout(() => document.body.classList.remove('booting'), 4000); // safety net if account.js fails
 })();
 if (navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(() => {});
@@ -651,6 +685,7 @@ if ('serviceWorker' in navigator && location.protocol !== 'file:') {
     // Home Screen apps stay open for days: look for an update each time the app comes back to the front.
     document.addEventListener('visibilitychange', () => { if (!document.hidden) reg.update().catch(() => {}); });
   }).catch(() => {});
+  navigator.serviceWorker.addEventListener('message', e => { if (e.data && Array.isArray(e.data.dose) && S) showDose(e.data.dose); });
   // A new version took over: reload into it, unless you're in the middle of something.
   let reloaded = false;
   navigator.serviceWorker.addEventListener('controllerchange', () => {

@@ -296,3 +296,11 @@ input.fromlabel{border:2px solid #c77700;background:#fffaf0;color:#13221a}
 .cal-k{display:flex;flex-wrap:wrap;gap:6px 14px;margin-top:10px;font-size:14px}
 .cal-k span{display:flex;align-items:center;gap:6px}
 .cal-k i{background:var(--c)}
+
+/* reminders */
+#remind p{margin:0 0 8px}
+#remind .ok{color:light-dark(#1b6e3c,#7fd6a0);font-weight:700}
+#remind .flag{color:var(--warn);font-weight:600}
+#remind .row2{display:flex;gap:8px;margin-bottom:8px}
+#plan li.flash{animation:flash 2.4s ease}
+@keyframes flash{0%,40%{background:light-dark(#fff2c6,#4a3d12);border-radius:12px}100%{background:transparent}}

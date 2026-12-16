@@ -1,0 +1,163 @@
+// Phone reminders: turn on, upload the week's plan (times + random IDs only), the cron sends signed, encrypted
+// pushes, the service worker writes the notification from what's on the phone, and Taken cancels the follow-up.
+// A local fake push service stands in for Apple's: it checks the VAPID signature and decrypts each message.
+// Needs the dev server started with: --var PUSH_TEST_HOSTS:127.0.0.1
+const { chromium, devices } = require('playwright');
+const http = require('http'), crypto = require('crypto');
+const BASE = process.env.BASE || 'http://localhost:8787';
+const SHOTS = process.env.SHOTS || require('os').tmpdir();
+const b64u = b => Buffer.from(b).toString('base64url');
+const hkdf = (salt, ikm, info, len) => Buffer.from(crypto.hkdfSync('sha256', ikm, salt, info, len));
+
+// The "phone's" push keys
+const ua = crypto.createECDH('prime256v1'); ua.generateKeys();
+const auth = crypto.randomBytes(16);
+const got = [];
+function decrypt(body) {
+  const salt = body.subarray(0, 16), idlen = body[20], asPub = body.subarray(21, 21 + idlen), ct = body.subarray(21 + idlen);
+  const shared = ua.computeSecret(asPub);
+  const ikm = hkdf(auth, shared, Buffer.concat([Buffer.from('WebPush: info\0'), ua.getPublicKey(), asPub]), 32);
+  const cek = hkdf(salt, ikm, Buffer.from('Content-Encoding: aes128gcm\0'), 16), nonce = hkdf(salt, ikm, Buffer.from('Content-Encoding: nonce\0'), 12);
+  const d = crypto.createDecipheriv('aes-128-gcm', cek, nonce); d.setAuthTag(ct.subarray(ct.length - 16));
+  const pt = Buffer.concat([d.update(ct.subarray(0, ct.length - 16)), d.final()]);
+  return JSON.parse(pt.subarray(0, pt.lastIndexOf(2)).toString());
+}
+function verifyVapid(h) {
+  const m = /^vapid t=([^,]+), k=(.+)$/.exec(h || ''); if (!m) return false;
+  const [head, claims, sig] = m[1].split('.');
+  const pub = crypto.createPublicKey({ key: { kty: 'EC', crv: 'P-256', x: b64u(Buffer.from(m[2], 'base64url').subarray(1, 33)), y: b64u(Buffer.from(m[2], 'base64url').subarray(33)) }, format: 'jwk' });
+  const ok = crypto.verify('sha256', Buffer.from(head + '.' + claims), { key: pub, dsaEncoding: 'ieee-p1363' }, Buffer.from(sig, 'base64url'));
+  const c = JSON.parse(Buffer.from(claims, 'base64url'));
+  return ok && c.aud === 'http://127.0.0.1:9911' && c.exp > Date.now() / 1000 && /^https:|^mailto:|^http:\/\/(localhost|127)/.test(c.sub);
+}
+const srv = http.createServer((req, res) => {
+  const parts = []; req.on('data', c => parts.push(c)); req.on('end', () => {
+    try { got.push({ ok: verifyVapid(req.headers.authorization), enc: req.headers['content-encoding'], data: decrypt(Buffer.concat(parts)) }); } catch (e) { got.push({ err: e.message }); }
+    res.writeHead(201); res.end();
+  });
+}).listen(9911, '127.0.0.1');
+
+(async () => {
+  const b = await chromium.launch({ channel: 'chromium' }); // full Chromium: the headless shell has no notifications
+  const ctx = await b.newContext({ ...devices['iPhone 13'] });
+  await ctx.grantPermissions(['notifications'], { origin: BASE });
+  // Stand-in for the phone's push subscription (headless Chromium has no push service).
+  await ctx.addInitScript(([endpoint, p256dh, auth]) => {
+    if (!window.PushManager) return;
+    let sub = null;
+    const make = () => ({ endpoint, options: { applicationServerKey: null }, toJSON: () => ({ endpoint, keys: { p256dh, auth } }), unsubscribe: async () => { sub = null; return true; } });
+    PushManager.prototype.subscribe = async function () { return sub = make(); };
+    PushManager.prototype.getSubscription = async function () { return sub || (localStorage.ddFakeSub ? (sub = make()) : null); };
+    const s = PushManager.prototype.subscribe; PushManager.prototype.subscribe = async function (o) { localStorage.ddFakeSub = 1; return s.call(this, o); };
+  }, ['http://127.0.0.1:9911/p/1', b64u(ua.getPublicKey()), b64u(auth)]);
+  const p = await ctx.newPage();
+  const errs = []; let fails = 0;
+  p.on('pageerror', e => errs.push('pageerror ' + e.message));
+  const ok = (c, msg) => { if (!c) fails++; console.log((c ? 'PASS ' : 'FAIL ') + msg); };
+  const signup = async (q, tag) => {
+    await q.goto(BASE + '/');
+    await q.fill('#em', tag + Date.now() + '@test.dev');
+    await q.click('[data-acct] [data-a=email]');
+    await q.waitForSelector('[data-acct] b.mono');
+    await q.fill('#code', (await q.textContent('[data-acct] b.mono')).trim());
+    await q.click('[data-acct] [data-a=verify]');
+    await q.waitForSelector('#consent'); await q.check('#consent');
+    await q.click('[data-acct] [data-a=consent]');
+    await q.waitForSelector('[data-acct] [data-a=enter]'); await q.click('[data-acct] [data-a=enter]');
+    await q.waitForTimeout(500);
+  };
+  // Runs the worker's cron handler (wrangler dev's local endpoint; older wrangler: /__scheduled with --test-scheduled).
+  const cron = () => fetch(BASE + '/cdn-cgi/local/explorer/api/local/scheduled?worker=daily-dose', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ cron: '* * * * *' }) })
+    .then(r => r.ok ? r.text() : fetch(BASE + '/__scheduled?cron=*+*+*+*+*').then(x => x.text()));
+  const wait = async (n) => { for (let i = 0; i < 40 && got.length < n; i++) await new Promise(r => setTimeout(r, 150)); };
+
+  await signup(p, 'pu'); await p.waitForFunction(() => window.DD_READY);
+  // A med due in 2 minutes and another at the same time; one more later today. Times are local.
+  const plan = await p.evaluate(() => {
+    const d = new Date(Date.now() + 2 * 60e3), hm = x => String(x.getHours()).padStart(2, '0') + ':' + String(x.getMinutes()).padStart(2, '0');
+    DD.update(S => { S.meds = [
+      { id: 'mA', name: 'Fluoxetine', dose: '20 mg', w: [{ s: hm(d), e: hm(d) }], added: '2026-01-01' },
+      { id: 'mB', name: 'Lisinopril', dose: '10 mg', w: [{ s: hm(d), e: hm(d) }], added: '2026-01-01' },
+      { id: 'mC', name: 'Ibuprofen', dose: '200 mg', prn: true, w: [], added: '2026-01-01' }]; S.medsAt = Date.now(); S.follow = 15; });
+    return DD.remindPlan(7);
+  });
+  ok(plan.length >= 13 && plan[0].keys.length === 2 && plan.every(x => !x.keys.some(k => k.startsWith('mC'))), 'plan: doses due together share one reminder, each has a follow-up, Sometimes meds have none (' + plan.length + ')');
+
+  await p.goto(BASE + '/#settings'); await p.waitForTimeout(400);
+  ok(/Turn on reminders/.test(await p.textContent('#remind')) && await p.isHidden('#followRow'), 'Settings offers Turn on reminders');
+  await p.screenshot({ path: SHOTS + '/p1-off.png' });
+  await p.click('#rmOn'); await p.waitForSelector('#rmTest');
+  ok(/Reminders are on/.test(await p.textContent('#remind')) && await p.isVisible('#followRow'), 'reminders turn on; follow-up setting shows');
+  await p.screenshot({ path: SHOTS + '/p2-on.png' });
+
+  const me = await p.evaluate(() => DDStore.get('push'));
+  const rows = await p.evaluate(async () => { const m = await DDStore.get('remindMap'); return Object.keys(m).length; });
+  ok(me && me.dev && me.token && rows === plan.length, 'phone keeps its id, token and the ID → dose map (' + rows + ')');
+
+  await p.click('#rmTest'); await wait(1);
+  ok(got[0] && got[0].ok && got[0].enc === 'aes128gcm' && got[0].data.r === 'test', 'test push: VAPID-signed, encrypted, decrypts to {r:"test"} ' + JSON.stringify(got[0]));
+
+  // What the server stores: only times and random ids.
+  const raw = JSON.stringify(await p.evaluate(() => DDStore.get('remindMap')));
+  ok(/Fluoxetine/.test(raw), 'names stay in the phone\'s map');
+
+  // Fast-forward: move this phone's reminders to now by uploading a plan whose first entry is due.
+  const rid0 = await p.evaluate(async () => {
+    const m = await DDStore.get('remindMap'); const [r, x] = Object.entries(m).sort((a, b) => a[1].at - b[1].at)[0];
+    const me = await DDStore.get('push');
+    await fetch('/api/push/plan', { method: 'PUT', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ dev: me.dev, token: me.token, items: [{ at: Date.now() + 1500, rid: r }] }) });
+    return r;
+  });
+  await new Promise(r => setTimeout(r, 2000)); await cron(); await wait(2);
+  ok(got[1] && got[1].ok && got[1].data.r === rid0 && Object.keys(got[1].data).length === 1, 'cron sends the due reminder, carrying only its random ID');
+  await cron(); await new Promise(r => setTimeout(r, 500));
+  ok(got.length === 2, 'sent once, not again on the next run');
+
+  // The service worker turns the ID into the notification.
+  const sw = ctx.serviceWorkers()[0] || await ctx.waitForEvent('serviceworker');
+  const note = await sw.evaluate(async r => { await showReminder({ r }); const n = await self.registration.getNotifications(); const x = n[n.length - 1]; return { title: x.title, body: x.body, data: x.data }; }, rid0);
+  ok(note.title === 'Time for Fluoxetine 20 mg and Lisinopril 10 mg' && note.data.keys.length === 2, 'notification: ' + note.title + ' / ' + note.body);
+  const unk = await sw.evaluate(async () => { await showReminder({ r: 'nope' }); const n = await self.registration.getNotifications({ tag: 'dd' }); return n[0] && n[0].title; });
+  ok(unk === 'Time for your meds', 'unknown ID: generic notification');
+
+  // Taken: the next plan drops today's first reminder and its follow-up.
+  const before = (await p.evaluate(() => DD.remindPlan(7))).length;
+  await p.goto(BASE + '/#today'); await p.waitForTimeout(300);
+  await p.click('#plan [data-k="mA-0"]'); await p.click('#plan [data-k="mB-0"]'); await p.waitForTimeout(300);
+  if (await p.isVisible('#celX')) await p.click('#celX');
+  const after = await p.evaluate(() => DD.remindPlan(7));
+  ok(after.length === before - 2 && after[0].k !== (plan[0].k) || after[0].at !== plan[0].at, 'Taken removes that reminder and its follow-up (' + before + ' → ' + after.length + ')');
+  // …and the follow-up, if it still arrived, says they're taken.
+  const fu = await sw.evaluate(async r => { await showReminder({ r }); const n = await self.registration.getNotifications(); return n.map(x => x.title); }, rid0);
+  ok(fu.includes('All caught up'), 'a late reminder for doses already taken says so');
+  await p.waitForTimeout(2000);
+  const uploaded = await p.evaluate(async () => Object.values(await DDStore.get('remindMap')).filter(x => x.at > Date.now()).length);
+  ok(uploaded >= after.length, 'the new plan was uploaded after Taken');
+
+  // Opened from a notification: Today with the doses highlighted.
+  await p.goto(BASE + '/?dose=mA-0,mB-0#settings'); await p.waitForTimeout(800);
+  ok(await p.isVisible('#v-today') && (await p.$$('#plan li.flash')).length === 2 && !/dose=/.test(p.url()), 'tapping a notification opens Today on those doses');
+  await p.screenshot({ path: SHOTS + '/p3-open.png' });
+
+  // Turn off: the server forgets the phone.
+  await p.goto(BASE + '/#settings'); await p.waitForTimeout(400);
+  await p.click('#rmOff'); await p.waitForSelector('#rmOn');
+  const st = await fetch(BASE + '/api/push/test', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(me) }).then(r => r.status);
+  ok(st === 404 && !(await p.evaluate(() => DDStore.get('push'))), 'turning off deletes the phone on the server');
+
+  // Only real push services are accepted.
+  const bad = await fetch(BASE + '/api/push/subscribe', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ sub: { endpoint: 'https://evil.example/p', keys: { p256dh: 'x', auth: 'y' } } }) }).then(r => r.status);
+  ok(bad === 400, 'other endpoints are refused');
+
+  // Denied: explains the iPhone setting.
+  const p2 = await (await b.newContext({ ...devices['iPhone 13'] })).newPage();
+  await p2.addInitScript(() => { Object.defineProperty(Notification, 'permission', { get: () => 'denied' }); });
+  await signup(p2, 'pd'); await p2.goto(BASE + '/#settings'); await p2.waitForTimeout(600);
+  ok(/Notifications are blocked/.test(await p2.textContent('#remind')) && /Allow Notifications/.test(await p2.textContent('#remind')), 'blocked: explains the iPhone setting');
+  await p2.screenshot({ path: SHOTS + '/p4-denied.png' });
+
+  ok(!errs.length, 'no page errors ' + errs.join(' | '));
+  await b.close(); srv.close();
+  console.log(fails ? `\n${fails} FAILED` : '\nALL PASS');
+  process.exit(fails ? 1 : 0);
+})();

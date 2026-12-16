@@ -7,6 +7,7 @@ import {
   generateRegistrationOptions, verifyRegistrationResponse,
   generateAuthenticationOptions, verifyAuthenticationResponse,
 } from '@simplewebauthn/server';
+import { PUSH_SCHEMA, pushHostOk, vapid, sendPush, sendDue } from './push.js';
 
 const RP_NAME = 'Daily Dose';
 const SESSION_DAYS = 90;
@@ -16,6 +17,7 @@ const CODE_MINUTES = 10;
 const PAIR_MINUTES = 10;
 const MAX_SHARE = 64 * 1024;
 const MAX_SHARES = 10;
+const MAX_PUSH = 400; // upcoming reminders per phone
 
 const SCHEMA = [
   `CREATE TABLE IF NOT EXISTS users (id TEXT PRIMARY KEY, email TEXT NOT NULL UNIQUE, created INTEGER NOT NULL, consent_at INTEGER NOT NULL, consent_ver TEXT NOT NULL, rauth TEXT UNIQUE, rwrap TEXT)`,
@@ -35,7 +37,7 @@ const SCHEMA = [
   `CREATE TABLE IF NOT EXISTS blobs (user_id TEXT PRIMARY KEY, version INTEGER NOT NULL, data TEXT NOT NULL, updated INTEGER NOT NULL)`,
 ];
 let schemaReady = null;
-const ensureSchema = env => schemaReady ??= env.DB.batch(SCHEMA.map(s => env.DB.prepare(s))).catch(e => { schemaReady = null; throw e; });
+const ensureSchema = env => schemaReady ??= env.DB.batch(SCHEMA.concat(PUSH_SCHEMA).map(s => env.DB.prepare(s))).catch(e => { schemaReady = null; throw e; });
 
 // ---- helpers ----
 const enc = new TextEncoder();
@@ -107,6 +109,15 @@ async function takeChallenge(env, id, kind) {
   await env.DB.prepare('DELETE FROM challenges WHERE id = ? OR exp < ?').bind(id, now()).run();
   if (!row || row.kind !== kind || row.exp < now()) throw new HttpError(400, 'That attempt expired. Try again.');
   return row;
+}
+
+const chunks = (a, n) => Array.from({ length: Math.ceil(a.length / n) }, (_, i) => a.slice(i * n, i * n + n));
+async function pushDev(env, b, must) {
+  const row = typeof b.dev === 'string' && typeof b.token === 'string' && b.dev.length < 64 && b.token.length < 100
+    ? await env.DB.prepare('SELECT id, token_hash FROM push_devs WHERE id = ?').bind(b.dev).first() : null;
+  const ok = row && row.token_hash === await sha256(b.token);
+  if (!ok && must) throw new HttpError(404, 'Reminders are off on this phone.');
+  return ok ? row.id : null;
 }
 
 // ---- routes ----
@@ -392,6 +403,48 @@ const routes = {
     return json({ ok: true }, 200, { 'set-cookie': cookie(req, '', 0) });
   },
 
+  // ---- reminders (Web Push). A phone is known only by a random id and token, not by account. ----
+  async 'GET /api/push/key'(env, req) { return json({ key: (await vapid(env, new URL(req.url).origin)).pub }); },
+  // Turn reminders on, or give a phone's new push address. Returns the phone's id and token (kept on the phone).
+  async 'POST /api/push/subscribe'(env, req) {
+    const b = await body(req), sub = b.sub || {}, keys = sub.keys || {};
+    const endpoint = str(sub.endpoint, 1024), p256dh = str(keys.p256dh, 200), auth = str(keys.auth, 100);
+    if (!pushHostOk(env, endpoint)) throw new HttpError(400, 'That push service isn\'t supported.');
+    await vapid(env, new URL(req.url).origin);
+    const dev = b.dev && b.token ? await pushDev(env, b) : null;
+    if (dev) {
+      await env.DB.prepare('UPDATE push_devs SET endpoint = ?, p256dh = ?, auth = ?, seen = ? WHERE id = ?').bind(endpoint, p256dh, auth, now(), dev).run();
+      return json({ dev, token: b.token });
+    }
+    const id = randId(), token = randId(32);
+    await env.DB.prepare('INSERT INTO push_devs (id, token_hash, endpoint, p256dh, auth, created, seen) VALUES (?, ?, ?, ?, ?, ?, ?)').bind(id, await sha256(token), endpoint, p256dh, auth, now(), now()).run();
+    return json({ dev: id, token });
+  },
+  // The phone's upcoming reminders: [{ at: ms, rid }]. Replaces everything still to come for this phone.
+  async 'PUT /api/push/plan'(env, req) {
+    const b = await body(req), dev = await pushDev(env, b, true);
+    const items = Array.isArray(b.items) ? b.items : null;
+    if (!items || items.length > MAX_PUSH) throw new HttpError(400, 'Bad request');
+    const t = now();
+    const rows = items.map(x => ({ at: Math.round(+x.at), rid: str(x.rid, 40) })).filter(x => x.at > t && x.at < t + 15 * 864e5);
+    if (rows.some(x => !/^[A-Za-z0-9_-]+$/.test(x.rid))) throw new HttpError(400, 'Bad request');
+    await env.DB.batch([env.DB.prepare('DELETE FROM push_due WHERE dev = ?').bind(dev), env.DB.prepare('UPDATE push_devs SET seen = ? WHERE id = ?').bind(t, dev)]
+      .concat(chunks(rows, 30).map(c => env.DB.prepare('INSERT INTO push_due (dev, at, rid) VALUES ' + c.map(() => '(?, ?, ?)').join(', ')).bind(...c.flatMap(x => [dev, x.at, x.rid])))));
+    return json({ ok: true, n: rows.length });
+  },
+  async 'POST /api/push/test'(env, req) {
+    const dev = await pushDev(env, await body(req), true);
+    const row = await env.DB.prepare('SELECT id, endpoint, p256dh, auth FROM push_devs WHERE id = ?').bind(dev).first();
+    const st = await sendPush(env, row, { r: 'test' });
+    if (st === 404 || st === 410) { await env.DB.batch([env.DB.prepare('DELETE FROM push_devs WHERE id = ?').bind(dev), env.DB.prepare('DELETE FROM push_due WHERE dev = ?').bind(dev)]); return json({ ok: false, gone: true }); }
+    return json({ ok: st >= 200 && st < 300, status: st });
+  },
+  async 'POST /api/push/off'(env, req) {
+    const b = await body(req), dev = await pushDev(env, b);
+    if (dev) await env.DB.batch([env.DB.prepare('DELETE FROM push_devs WHERE id = ?').bind(dev), env.DB.prepare('DELETE FROM push_due WHERE dev = ?').bind(dev)]);
+    return json({ ok: true });
+  },
+
   // Permanently delete the account and everything stored for it.
   async 'DELETE /api/account'(env, req) {
     const userId = await requireUser(env, req);
@@ -420,5 +473,10 @@ export default {
       console.error(e);
       return json({ error: 'Something went wrong. Try again.' }, 500);
     }
+  },
+  // Cron (every minute): send reminders that are due.
+  async scheduled(event, env, ctx) {
+    await ensureSchema(env);
+    ctx.waitUntil(sendDue(env));
   },
 };
