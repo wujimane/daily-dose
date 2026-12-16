@@ -407,6 +407,14 @@ function openDay(k, note) {
   };
   el.onchange = e => { const i = e.target.closest('[data-dt]'); if (i && i.value) { S.log[k][i.dataset.dt] = toM(i.value); done('Time saved.', `[data-dt="${CSS.escape(i.dataset.dt)}"]`); } };
 }
+// Same med: the same drug name (first word, so "Fluoxetine HCl" = "fluoxetine"), or the same active ingredients on the FDA label.
+const drugKey = n => String(n || '').toLowerCase().replace(/[^a-z0-9 ]/g, ' ').trim().split(/\s+/)[0] || '';
+const subsKey = l => l && Array.isArray(l.subs) && l.subs.length ? l.subs.map(x => String(x).toLowerCase()).sort().join('+') : '';
+function sameMed(p) {
+  if (!p || !p.name) return null;
+  const k = drugKey(p.name), sk = subsKey(p.label);
+  return S.meds.find(m => (k && drugKey(m.name) === k) || (sk && subsKey(m.label) === sk)) || null;
+}
 let editing = null, formLabel = null, formSupply = null;
 function openForm(id, prefill) {
   editing = id;
@@ -414,6 +422,14 @@ function openForm(id, prefill) {
   formLabel = prefill && prefill.label ? prefill.label : null;
   const c0 = m.supply ? (m.supply.at ? supplyOf(m) : { left: m.supply.n, refills: m.supply.refills, qty: m.supply.qty }) : null;
   const sv = { left: c0 ? c0.left : '', per: m.supply?.per || 1, refills: c0?.refills ?? '', qty: c0?.qty ?? '' };
+  let dupeRead = [];
+  if (prefill && prefill.dupe) {
+    // Keep what you set up; take only what the scan adds: a dose if there was none, refills and fill size from the label.
+    const ps = prefill.supply || {};
+    if (!m.dose && prefill.dose) dupeRead.push('fd');
+    if (ps.refills != null) { sv.refills = ps.refills; dupeRead.push('fr'); }
+    if (ps.qty) { sv.qty = ps.qty; dupeRead.push('ff'); }
+  }
   formSupply = c0;
   const sc = { from: (m.sch && m.sch.from) || today(), days: (m.sch && m.sch.days) || [1, 3, 5], steps: (m.sch && m.sch.steps) || [{ dose: '', days: 7, n: '' }, { dose: '', days: 7, n: '' }] };
   const f = $('#form'); f.hidden = false; document.body.classList.add('noscroll');
@@ -424,9 +440,10 @@ function openForm(id, prefill) {
   f.innerHTML = `<div class="topbar formbar"><button class="barbtn" type="button" id="fcancel">${'<svg width="10" height="16" viewBox="0 0 10 16" aria-hidden="true"><path d="M8 2L2 8l6 6" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/></svg>'}<span>Cancel</span></button><b id="ftitle">${S.meds.some(x => x.id === id) ? 'Edit med' : 'New med'}</b><button class="barbtn save" type="submit">Save</button></div>
   <div class="fbody">
   ${formLabel ? '<p class="attached">FDA label info found. It will be saved with this med (tap About after saving).</p>' : ''}
-  ${prefill && (prefill.read?.length || prefill.unsure) ? `<p class="readnote">⚠︎ Some details were read from your label's photo. Check the highlighted ones against the bottle.</p>` : ''}
+  ${prefill && prefill.dupe ? `<p class="readnote dupe">${esc(m.name)} is already in your meds, so the scan updates it instead of adding a second one.${dupeRead.length ? ' Check the highlighted details against the bottle.' : ''}</p>` : ''}
+  ${prefill && !prefill.dupe && (prefill.read?.length || prefill.unsure) ? `<p class="readnote">⚠︎ Some details were read from your label's photo. Check the highlighted ones against the bottle.</p>` : ''}
   <label for="fn">Name</label><input id="fn" value="${esc(m.name)}" autocomplete="off" required>
-  <div class="row"><div><label for="fd">Dose</label><input id="fd" value="${esc(m.dose)}" placeholder="${prefill && prefill.unsure ? 'Check your label' : '50 mg'}" autocomplete="off">${prefill && prefill.unsure ? `<p class="fhint">We read "${esc(prefill.unsure)}", but ${esc(m.name)} doesn't come in that strength. ${m.dose ? 'It most likely says ' + esc(m.dose) + ': check the label.' : 'Type it from the label.'}</p>` : ''}</div><div><label for="fx">Note</label><input id="fx" value="${esc(m.note)}" placeholder="With food" autocomplete="off"></div></div>
+  <div class="row"><div><label for="fd">Dose</label><input id="fd" value="${esc(m.dose || (dupeRead.includes('fd') ? prefill.dose : ''))}" placeholder="${prefill && prefill.unsure ? 'Check your label' : '50 mg'}" autocomplete="off">${prefill && prefill.unsure && (!prefill.dupe || !m.dose) ? `<p class="fhint">We read "${esc(prefill.unsure)}", but ${esc(m.name)} doesn't come in that strength. ${m.dose ? 'It most likely says ' + esc(m.dose) + ': check the label.' : 'Type it from the label.'}</p>` : ''}</div><div><label for="fx">Note</label><input id="fx" value="${esc(m.note)}" placeholder="With food" autocomplete="off"></div></div>
   <label for="fsch">Schedule</label><select id="fsch"><option value="0">Every day</option><option value="alt">Every other day</option><option value="week">Certain days of the week</option><option value="taper">Tapering dose</option><option value="1">Only sometimes, no reminders</option></select>
   <div id="fx-alt" class="fextra"><label for="fstart">First dose day</label><input type="date" id="fstart" value="${esc(sc.from)}"><p class="muted">Then every second day after it.</p></div>
   <div id="fx-week" class="fextra"><span class="lbl" id="fdaysl">On these days</span><div class="days" role="group" aria-labelledby="fdaysl">${DAYN.map((d, i) => `<label class="day"><input type="checkbox" value="${i}"${sc.days.includes(i) ? ' checked' : ''}><span>${d}</span></label>`).join('')}</div></div>
@@ -456,8 +473,8 @@ function openForm(id, prefill) {
     if (b.dataset.sure) { S.meds = S.meds.filter(x => x.id !== id); S.medsAt = Date.now(); closeForm(); save(); renderMeds(); toast('Med deleted.'); }
     else { b.dataset.sure = '1'; b.textContent = 'Tap again to delete'; }
   };
-  for (const id of (prefill && prefill.read) || []) { const i = $('#' + id); if (i) { i.classList.add('fromlabel'); i.addEventListener('input', () => i.classList.remove('fromlabel'), { once: true }); } }
-  if (prefill && prefill.unsure) $('#fd').classList.add('fromlabel');
+  for (const id of (prefill && (prefill.dupe ? dupeRead : prefill.read)) || []) { const i = $('#' + id); if (i) { i.classList.add('fromlabel'); i.addEventListener('input', () => i.classList.remove('fromlabel'), { once: true }); } }
+  if (prefill && prefill.unsure && (!prefill.dupe || !m.dose)) $('#fd').classList.add('fromlabel');
   f.scrollTop = 0;
   if (!id && !prefill) $('#fn').focus(); // only for a brand-new med typed by hand
 }
@@ -617,7 +634,8 @@ window.DD = {
     return { v: 1, at: Date.now(), atM: nowM(), streak: S.streak + (isDone(t) ? 1 : 0), days };
   },
   _test: { lastTook: id => lastTook(id), onDay: (m, k) => onDay(m, k), schedText: (m, k) => schedText(m, k), dosesFor: k => dosesFor(k).map(x => ({ key: x.key, dose: x.dose })), supplyOf: id => supplyOf(S.meds.find(m => m.id === id)), addDays, today },
-  openMedForm(prefill) { if (curView() !== 'meds') go('meds'); setTimeout(() => openForm(null, prefill), 60); },
+  // A scanned or checked med you already have opens that med (updated with what the scan found) instead of adding a second one.
+  openMedForm(prefill) { if (curView() !== 'meds') go('meds'); const same = sameMed(prefill); setTimeout(() => same ? openForm(same.id, Object.assign({}, prefill, { dupe: true })) : openForm(null, prefill), 60); },
   setLabel(id, label) { const m = S.meds.find(x => x.id === id); if (!m) return; m.label = label; S.medsAt = Date.now(); save(); if (curView() === 'meds') renderMeds(); },
 };
 

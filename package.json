@@ -13,7 +13,8 @@
     "test:schedule": "node tests/schedule.test.cjs",
     "test:family": "node tests/family.test.cjs",
     "test:standalone": "node tests/standalone.test.cjs",
-    "test:history": "node tests/history.test.cjs"
+    "test:history": "node tests/history.test.cjs",
+    "test:dupe": "node tests/dupe.test.cjs"
   },
   "dependencies": {
     "@simplewebauthn/server": "14.2.0"

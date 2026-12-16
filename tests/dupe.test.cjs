@@ -1,0 +1,44 @@
+// Scanning a med you already have opens that med instead of adding a second copy.
+const { chromium, devices } = require('playwright');
+const BASE = process.env.BASE || 'http://localhost:8787';
+const SHOTS = process.env.SHOTS || require('os').tmpdir();
+(async () => {
+  const b = await chromium.launch();
+  const ctx = await b.newContext({ ...devices['iPhone 13'] });
+  const p = await ctx.newPage();
+  const errs = []; let fails = 0;
+  p.on('pageerror', e => errs.push('pageerror ' + e.message));
+  const ok = (c, msg) => { if (!c) fails++; console.log((c ? 'PASS ' : 'FAIL ') + msg); };
+  await p.goto(BASE + '/');
+  await p.fill('#em', 'du' + Date.now() + '@test.dev');
+  await p.click('[data-acct] [data-a=email]');
+  await p.waitForSelector('[data-acct] b.mono');
+  await p.fill('#code', (await p.textContent('[data-acct] b.mono')).trim());
+  await p.click('[data-acct] [data-a=verify]');
+  await p.waitForSelector('#consent'); await p.check('#consent');
+  await p.click('[data-acct] [data-a=consent]');
+  await p.waitForSelector('[data-acct] [data-a=enter]'); await p.click('[data-acct] [data-a=enter]');
+  await p.waitForTimeout(500);
+  await p.evaluate(() => DD.update(S => { S.meds = [{ id: 'mf', name: 'Fluoxetine', dose: '20 mg', note: 'Morning', vary: false, w: [{ s: '08:00', e: '08:00' }], added: '2026-01-01', supply: { n: 12, at: Date.now(), per: 1, refills: 1, qty: 30 } }]; S.medsAt = Date.now(); }));
+  // What a scan of the pharmacy bottle hands over (see scan.js pick)
+  const scan = name => p.evaluate(n => DD.openMedForm({ name: n, dose: '20 mg', note: 'Capsule', label: { subs: ['FLUOXETINE HYDROCHLORIDE'], sections: [] }, supply: { n: 30, refills: 3, qty: 30 }, read: ['fd', 'fq', 'fr', 'ff'] }), name);
+  await scan('Fluoxetine Hydrochloride'); await p.waitForSelector('#form:not([hidden])');
+  ok(/Edit med/.test(await p.textContent('#ftitle')) && /already in your meds/.test(await p.textContent('#form .readnote')), 'a scan of a med you have opens it as Edit, with a note');
+  ok(await p.inputValue('#fn') === 'Fluoxetine' && await p.inputValue('#fx') === 'Morning' && await p.inputValue('#fq') === '12', 'your name, note and pill count are kept');
+  ok(await p.inputValue('#fr') === '3' && await p.evaluate(() => document.querySelector('#fr').classList.contains('fromlabel') && !document.querySelector('#fq').classList.contains('fromlabel')), 'refills from the label are filled in and highlighted');
+  await p.screenshot({ path: SHOTS + '/d1-dupe.png' });
+  await p.click('#form .barbtn.save'); await p.waitForTimeout(300);
+  const meds = await p.evaluate(() => DD.get().meds.map(m => [m.name, m.supply && m.supply.refills, !!m.label]));
+  ok(meds.length === 1 && meds[0][1] === 3 && meds[0][2], 'saving keeps one med, with the new refills and the label: ' + JSON.stringify(meds));
+  await scan('Prozac');
+  await p.waitForSelector('#form:not([hidden])');
+  ok(/Edit med/.test(await p.textContent('#ftitle')), 'a brand name with the same ingredient matches too');
+  await p.click('#fcancel');
+  await p.evaluate(() => DD.openMedForm({ name: 'Lisinopril', dose: '10 mg', label: { subs: ['LISINOPRIL'] } })); await p.waitForSelector('#form:not([hidden])');
+  ok(/New med/.test(await p.textContent('#ftitle')), 'a different med still opens as new');
+  await p.click('#fcancel');
+  ok(!errs.length, 'no page errors ' + errs.join(' | '));
+  await b.close();
+  console.log(fails ? `\n${fails} FAILED` : '\nALL PASS');
+  process.exit(fails ? 1 : 0);
+})();
