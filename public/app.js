@@ -636,7 +636,7 @@ function route() {
   render(v);
   if (v === 'today') growPlant(S.streak + (isDone(today()) ? 1 : 0));
   if (v === 'garden' && window.DDGarden) DDGarden.grow();
-  window.scrollTo(0, 0);
+  window.scrollTo(0, 0); $('#v-' + v).scrollTop = 0;
 }
 const curView = () => ['today', 'garden', 'meds', 'settings'].find(v => !$('#v-' + v).hidden) || 'today';
 function render(v = curView()) { if (v === 'today') renderToday(); else if (v === 'garden') { if (window.DDGarden) DDGarden.render(); renderDays(); } else if (v === 'meds') renderMeds(); else renderSettings(); }

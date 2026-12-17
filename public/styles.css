@@ -7,10 +7,12 @@
 :root{color-scheme:light dark;--bg:light-dark(#ffffff,#0d1711);--ink:light-dark(#13221a,#e8f3ec);--mute:light-dark(#5b6b61,#9db3a5);--band:light-dark(#1a7843,#123d25);--leaf:light-dark(#1d7a45,#4cc27a);--leafD:light-dark(#1b6e3c,#2b8a52);--pale:light-dark(#e9f6ee,#15261c);--pink:#ffd6e0;--pinkD:#f0a9bb;--fire:#ff7a1a;--line:light-dark(#d8e6dd,#24382b);--card:light-dark(#ffffff,#122019);--warn:light-dark(#b4480a,#ffa86b);--plantLeaf:#7fd99b;--onLeaf:light-dark(#ffffff,#08130c)}
 *{box-sizing:border-box;min-width:0}
 html,body{margin:0}
-/* iPhone Home Screen apps misplace fixed bottom bars on pages shorter than the screen: always fill it. */
-html{min-height:calc(100% + env(safe-area-inset-top,0px));background:var(--bg)}
-body{min-height:100vh;min-height:100lvh}
-body{background:var(--bg);color:var(--ink);font:16px/1.55 Figtree,system-ui,sans-serif;overflow-x:clip;-webkit-tap-highlight-color:transparent;padding-bottom:calc(72px + env(safe-area-inset-bottom,0px))}
+/* The page itself never scrolls. Each tab scrolls inside the screen, so iPhone Home Screen apps can't drag the
+   tab bar along when the page bounces or scrolls fast (the bar got stuck partway up the screen). */
+html,body{height:100%;overflow:hidden;background:var(--bg)}
+body{color:var(--ink);font:16px/1.55 Figtree,system-ui,sans-serif;-webkit-tap-highlight-color:transparent}
+.view,#gate{position:fixed;inset:0;overflow-x:clip;overflow-y:auto;overscroll-behavior-y:contain;-webkit-overflow-scrolling:touch}
+.view::after{content:'';display:block;height:calc(72px + env(safe-area-inset-bottom,0px))}
 h1,h2,.num{font-family:Fredoka,Figtree,sans-serif;letter-spacing:-.02em;line-height:1.05;margin:0}
 h1{font-size:clamp(30px,4.5vw,46px);text-wrap:balance}
 h2{font-size:28px;margin-bottom:6px}
@@ -102,7 +104,7 @@ nav{position:fixed;left:0;right:0;bottom:0;background:var(--card);border-top:1px
 @media(prefers-color-scheme:dark){.mcode{color:var(--leaf)}}
 .mono{font-family:ui-monospace,Menlo,monospace;letter-spacing:.08em}
 .set>.btn,.set>.soon{flex:none}
-#gate{display:none;min-height:100vh;min-height:100svh;background:var(--band);color:#fff;padding:calc(clamp(32px,8vh,72px) + env(safe-area-inset-top,0px)) 16px calc(24px + env(safe-area-inset-bottom,0px))}
+#gate{display:none;background:var(--band);color:#fff;padding:calc(clamp(32px,8vh,72px) + env(safe-area-inset-top,0px)) 16px calc(24px + env(safe-area-inset-bottom,0px))}
 body.gated #gate{display:block}
 body.gated,body.booting{padding-bottom:0;background:var(--band)}
 body.gated .view,body.gated nav,body.booting .view,body.booting nav{display:none!important}
