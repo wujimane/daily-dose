@@ -315,3 +315,6 @@ input.fromlabel{border:2px solid #c77700;background:#fffaf0;color:#13221a}
 #alerts .small{font-size:14px}
 #alerts .flag{color:var(--warn);font-weight:600}
 #alerts #alPick{margin:4px 0 4px}
+#alerts .seg{display:inline-flex;border:2px solid var(--leaf);border-radius:12px;overflow:hidden;margin:4px 0 8px}
+#alerts .seg button{font:inherit;font-weight:700;border:0;background:transparent;color:var(--leaf);padding:8px 18px;min-height:44px}
+#alerts .seg button[aria-checked=true]{background:var(--leaf);color:var(--onLeaf)}

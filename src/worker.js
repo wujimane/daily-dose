@@ -8,7 +8,7 @@ import {
   generateAuthenticationOptions, verifyAuthenticationResponse,
 } from '@simplewebauthn/server';
 import { PUSH_SCHEMA, pushHostOk, vapid, sendPush, sendDue } from './push.js';
-import { SMS_SCHEMA, MAX_CONTACTS, smsOn, phone, masked, invite, invitesLeft, sendAlerts, okPage, escHtml, senderOk, labelOk, sendText, welcomeText } from './sms.js';
+import { SMS_SCHEMA, MAX_CONTACTS, smsOn, emailOn, channelOn, phone, emailAddr, masked, invite, invitesLeft, sendAlerts, okPage, escHtml, senderOk, labelOk, sendTo, welcomeMsg } from './sms.js';
 
 const RP_NAME = 'Daily Dose';
 const SESSION_DAYS = 90;
@@ -72,7 +72,7 @@ function rp(req) { const u = new URL(req.url); return { rpID: u.hostname, origin
 // creating a brand-new account; signing in to an existing account needs another phone or the recovery key.
 const realEmail = env => env.EMAIL_MODE === 'resend' && env.RESEND_KEY && env.EMAIL_FROM;
 async function sendCode(env, to, code) {
-  const r = await fetch('https://api.resend.com/emails', {
+  const r = await fetch((env.RESEND_API || 'https://api.resend.com') + '/emails', { // RESEND_API: tests only
     method: 'POST',
     headers: { authorization: `Bearer ${env.RESEND_KEY}`, 'content-type': 'application/json' },
     body: JSON.stringify({
@@ -449,21 +449,22 @@ const routes = {
   // ---- emergency contacts (text alerts) ----
   async 'GET /api/sms/contacts'(env, req) {
     const userId = await requireUser(env, req);
-    const { results } = await env.DB.prepare('SELECT id, phone, status, invited FROM sms_contacts WHERE user_id = ? ORDER BY created').bind(userId).all();
-    return json({ on: smsOn(env), list: results.map(c => ({ id: c.id, phone: masked(c.phone), status: c.status, invited: c.invited })) });
+    const { results } = await env.DB.prepare('SELECT id, kind, phone, status, invited FROM sms_contacts WHERE user_id = ? ORDER BY created').bind(userId).all();
+    return json({ on: { sms: smsOn(env), email: emailOn(env) }, list: results.map(c => ({ id: c.id, kind: c.kind, addr: masked(c.phone), status: c.status, invited: c.invited })) });
   },
   async 'POST /api/sms/add'(env, req) {
-    const userId = await requireUser(env, req), b = await body(req), p = phone(b.phone);
-    if (!p) throw new HttpError(400, 'Enter a mobile number, like (555) 123-4567.');
+    const userId = await requireUser(env, req), b = await body(req), kind = b.kind === 'email' ? 'email' : 'sms';
+    const p = kind === 'email' ? emailAddr(b.addr) : phone(b.addr);
+    if (!p) throw new HttpError(400, kind === 'email' ? 'Enter their email address.' : 'Enter a mobile number, like (555) 123-4567.');
     if (!senderOk(b.sender)) throw new HttpError(400, 'Enter your first name or a nickname (letters and numbers only).');
     const { results } = await env.DB.prepare('SELECT phone FROM sms_contacts WHERE user_id = ?').bind(userId).all();
     if (results.length >= MAX_CONTACTS) throw new HttpError(400, `You can have up to ${MAX_CONTACTS} emergency contacts.`);
-    if (results.some(c => c.phone === p)) throw new HttpError(400, 'That number is already one of your contacts.');
-    const c = { id: randId(), user_id: userId, phone: p, sender: b.sender.trim() };
-    await env.DB.prepare('INSERT INTO sms_contacts (id, user_id, phone, sender, status, tok_hash, created) VALUES (?, ?, ?, ?, ?, ?, ?)').bind(c.id, userId, p, c.sender, 'queued', '-', now()).run();
+    if (results.some(c => c.phone === p)) throw new HttpError(400, 'That\'s already one of your contacts.');
+    const c = { id: randId(), user_id: userId, kind, phone: p, sender: b.sender.trim() };
+    await env.DB.prepare('INSERT INTO sms_contacts (id, user_id, kind, phone, sender, status, tok_hash, created) VALUES (?, ?, ?, ?, ?, ?, ?, ?)').bind(c.id, userId, kind, p, c.sender, 'queued', '-', now()).run();
     let status = 'queued';
-    if (smsOn(env) && await invitesLeft(env, userId) > 0) { const r = await invite(env, c, new URL(req.url).origin, sha256, randId); status = r === 'ok' ? 'invited' : r === 'stopped' ? 'stopped' : 'queued'; }
-    return json({ id: c.id, phone: masked(p), status });
+    if (channelOn(env, kind) && await invitesLeft(env, userId) > 0) { const r = await invite(env, c, new URL(req.url).origin, sha256, randId); status = r === 'ok' ? 'invited' : r === 'stopped' ? 'stopped' : 'queued'; }
+    return json({ id: c.id, kind, addr: masked(p), status });
   },
   async 'POST /api/sms/resend'(env, req) {
     const userId = await requireUser(env, req), b = await body(req);
@@ -472,7 +473,7 @@ const routes = {
     if (c.status !== 'invited' || now() - (c.invited || 0) < 3600e3) throw new HttpError(400, 'You can send the invite again an hour after the last one.');
     if (await invitesLeft(env, userId) <= 0) throw new HttpError(429, 'That\'s enough invites for today. Try again tomorrow.');
     const r = await invite(env, c, new URL(req.url).origin, sha256, randId);
-    if (r !== 'ok') throw new HttpError(502, r === 'stopped' ? 'They\'ve opted out of texts from Daily Dose.' : 'The text didn\'t go through. Try again later.');
+    if (r !== 'ok') throw new HttpError(502, r === 'stopped' ? 'They\'ve opted out of texts from Daily Dose.' : 'The invite didn\'t go through. Try again later.');
     return json({ ok: true });
   },
   async 'POST /api/sms/remove'(env, req) {
@@ -502,28 +503,46 @@ const routes = {
   // The page an invited contact opens.
   async 'GET /api/sms/ok'(env, req) {
     const t = new URL(req.url).searchParams.get('t') || '';
-    const c = t.length < 64 ? await env.DB.prepare('SELECT sender, status FROM sms_contacts WHERE tok_hash = ?').bind(await sha256(t)).first() : null;
+    const c = t.length < 64 ? await env.DB.prepare('SELECT kind, sender, status FROM sms_contacts WHERE tok_hash = ?').bind(await sha256(t)).first() : null;
     if (!c) return okPage('This link has expired', '<p>Ask the person who invited you to send it again from Daily Dose.</p>');
     const who = escHtml(c.sender);
-    if (c.status === 'active') return okPage('You\'re all set', `<p>You'll get a text if ${who} misses a dose. Reply STOP to any of the texts to stop them.</p>`);
-    return okPage(`${who} would like to text you if they miss a dose`, `<p>${who} uses Daily Dose to keep track of their medication. If a dose is still unchecked a while after it was due, we'll send you a text so you can check in on them.</p>
-<p class="m">Texts say only that a dose was missed and when. They never name a medication. We keep your number only to send these texts, and you can stop them any time by replying STOP.</p>`,
+    const em = c.kind === 'email', word = em ? 'an email' : 'a text', words = em ? 'emails' : 'texts';
+    if (c.status === 'active') return okPage('You\'re all set', `<p>You'll get ${word} if ${who} misses a dose. ${em ? 'Every email has a link to stop them.' : 'Reply STOP to any of the texts to stop them.'}</p>`);
+    return okPage(`${who} would like to ${em ? 'email' : 'text'} you if they miss a dose`, `<p>${who} uses Daily Dose to keep track of their medication. If a dose is still unchecked a while after it was due, we'll send you ${word} so you can check in on them.</p>
+<p class="m">${em ? 'Emails' : 'Texts'} say only that a dose was missed and when. They never name a medication. We keep your ${em ? 'email address' : 'number'} only to send these ${words}, and you can stop them any time${em ? ' with the link in each email' : ' by replying STOP'}.</p>`,
       `<form method="post" action="/api/sms/answer"><input type="hidden" name="t" value="${escHtml(t)}"><button name="a" value="yes">I agree</button><button class="no" name="a" value="no">No thanks</button></form>`);
   },
   async 'POST /api/sms/answer'(env, req) {
     const f = new URLSearchParams((await req.text()).slice(0, 500)), t = f.get('t') || '', yes = f.get('a') === 'yes';
-    const c = t.length < 64 ? await env.DB.prepare('SELECT id, phone, sender, status FROM sms_contacts WHERE tok_hash = ?').bind(await sha256(t)).first() : null;
+    const c = t.length < 64 ? await env.DB.prepare('SELECT id, kind, phone, sender, status, unsub FROM sms_contacts WHERE tok_hash = ?').bind(await sha256(t)).first() : null;
     if (!c) return okPage('This link has expired', '<p>Ask the person who invited you to send it again from Daily Dose.</p>');
     const who = escHtml(c.sender);
     if (!yes) {
       await env.DB.prepare('UPDATE sms_contacts SET status = ?, answered = ? WHERE id = ?').bind('declined', now(), c.id).run();
-      return okPage('No problem', `<p>You won't get texts about ${who}. We'll let them know you said no.</p>`);
+      return okPage('No problem', `<p>You won't hear from us about ${who}. We'll let them know you said no.</p>`);
     }
+    const em = c.kind === 'email';
     if (c.status !== 'active') {
-      await env.DB.prepare('UPDATE sms_contacts SET status = ?, answered = ? WHERE id = ?').bind('active', now(), c.id).run();
-      await sendText(env, c.phone, welcomeText(c.sender));
+      const unsub = randId(18);
+      await env.DB.prepare('UPDATE sms_contacts SET status = ?, answered = ?, unsub = ? WHERE id = ?').bind('active', now(), unsub, c.id).run();
+      await sendTo(env, c, welcomeMsg(c.sender, `${new URL(req.url).origin}/api/sms/stop?u=${unsub}`));
     }
-    return okPage('Thank you', `<p>You'll get a text if ${who} misses a dose. Reply STOP to any of the texts to stop them.</p>`);
+    return okPage('Thank you', `<p>You'll get ${em ? 'an email' : 'a text'} if ${who} misses a dose. ${em ? 'Every email has a link to stop them.' : 'Reply STOP to any of the texts to stop them.'}</p>`);
+  },
+  // Stop link in every alert email. A button again, so a mail scanner opening the link doesn't stop them.
+  async 'GET /api/sms/stop'(env, req) {
+    const u = new URL(req.url).searchParams.get('u') || '';
+    const c = u.length < 64 && u ? await env.DB.prepare('SELECT sender, status FROM sms_contacts WHERE unsub = ?').bind(u).first() : null;
+    if (!c) return okPage('This link has expired', '<p>You won\'t get any more of these emails.</p>');
+    if (c.status === 'stopped') return okPage('Stopped', `<p>You won't get any more emails about ${escHtml(c.sender)}.</p>`);
+    return okPage(`Stop emails about ${escHtml(c.sender)}?`, `<p>You won't get any more emails when ${escHtml(c.sender)} misses a dose.</p>`,
+      `<form method="post" action="/api/sms/stop"><input type="hidden" name="u" value="${escHtml(u)}"><button name="a" value="stop">Stop these emails</button></form>`);
+  },
+  async 'POST /api/sms/stop'(env, req) {
+    const u = new URLSearchParams((await req.text()).slice(0, 300)).get('u') || '';
+    const c = u.length < 64 && u ? await env.DB.prepare('SELECT id, sender FROM sms_contacts WHERE unsub = ?').bind(u).first() : null;
+    if (c) await env.DB.prepare('UPDATE sms_contacts SET status = ? WHERE id = ?').bind('stopped', c.id).run();
+    return okPage('Stopped', `<p>You won't get any more emails${c ? ' about ' + escHtml(c.sender) : ''}.</p>`);
   },
   // Permanently delete the account and everything stored for it.
   async 'DELETE /api/account'(env, req) {

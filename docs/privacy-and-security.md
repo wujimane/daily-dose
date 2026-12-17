@@ -68,14 +68,14 @@
 - Turning reminders off, or the phone dropping its subscription, deletes the phone and its reminders on the server. Phones not heard from in 60 days are deleted.
 - Only Apple, Google, Mozilla and Microsoft push services are accepted as push addresses.
 
-## Emergency contacts (text alerts)
+## Emergency contacts (text or email alerts)
 
-- You add up to 3 people (from your contacts where the phone allows it, or by typing a name and number). Each gets an invite text and must tap **I agree** on a web page before getting anything. Opening the link alone doesn't agree, so a link preview can't agree for them. They can reply STOP at any time.
+- You add up to 3 people to your account, each reached by text or by email. They don't need the app. You can pick them from your contacts where the phone allows it, or type a name and number or email address. Each gets an invite and must tap **I agree** on a web page before getting anything. Opening the link alone doesn't agree, so a link preview or mail scanner can't agree for them. They can stop at any time: reply STOP to a text, or use the link in each email (again a button, not just opening the link).
 - Texts say only your chosen first name and the time a dose was due, e.g. "Mason hasn't checked off a medication dose that was due at 8:00 AM." They never name a med. The server only lets a name (letters and numbers) and a time like "8:00 AM" into a text, so no other words can be put in one.
 - The phone uploads the next 7 days of alert times (dose time plus 1–4 hours) and the dose time to quote. Doses already taken are left out, so tapping Taken cancels that alert. If you don't tap Taken, or your phone is off, the alert is still sent.
-- What the server keeps: each contact's phone number and whether they agreed, tied to your account; your name for texts; upcoming alert times. With contacts set up, the server can tell when a dose went unchecked. That's the one thing it learns about your doses. Your contacts' names stay in your encrypted data.
-- What the texting provider (Twilio) sees: the contact's number and each text's words. At most 4 alerts per person per day, and at most 5 invites a day.
-- Removing a contact, or deleting your account, deletes their number.
+- What the server keeps: each contact's phone number or email address and whether they agreed, tied to your account; your name for texts; upcoming alert times. With contacts set up, the server can tell when a dose went unchecked. That's the one thing it learns about your doses. Your contacts' names stay in your encrypted data.
+- What the providers see: Twilio sees a texted contact's number and each text's words. Resend (email, the same service as sign-in codes) sees an emailed contact's address and each email's words. At most 4 alerts per person per day, and at most 5 invites a day.
+- Removing a contact, or deleting your account, deletes their number or address.
 
 ## Rules that apply (US, researched Dec 2026; not legal advice)
 
