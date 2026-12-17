@@ -16,6 +16,10 @@ export const PUSH_SCHEMA = [
   `CREATE TABLE IF NOT EXISTS push_due (dev TEXT NOT NULL, at INTEGER NOT NULL, rid TEXT NOT NULL)`,
   `CREATE INDEX IF NOT EXISTS push_due_at ON push_due(at)`,
   `CREATE INDEX IF NOT EXISTS push_due_dev ON push_due(dev)`,
+  // The last reminder sent to each phone and what the push service answered, so the phone can show it.
+  `CREATE TABLE IF NOT EXISTS push_last (dev TEXT PRIMARY KEY, at INTEGER NOT NULL, st INTEGER NOT NULL)`,
+  // When the every-minute sender last ran.
+  `CREATE TABLE IF NOT EXISTS push_meta (k TEXT PRIMARY KEY, v INTEGER NOT NULL)`,
 ];
 
 // Only real push services (Apple, Google, Mozilla, Microsoft). PUSH_TEST_HOSTS adds a local host for tests.
@@ -88,12 +92,17 @@ export async function sendDue(env) {
   const t = Date.now();
   const { results } = await env.DB.prepare('SELECT d.rid, d.at, v.id, v.endpoint, v.p256dh, v.auth FROM push_due d JOIN push_devs v ON v.id = d.dev WHERE d.at <= ? AND d.at > ? LIMIT 500').bind(t, t - 30 * 60e3).all();
   await env.DB.prepare('DELETE FROM push_due WHERE at <= ?').bind(t).run();
-  const gone = new Set();
+  const gone = new Set(), last = new Map();
   await Promise.all(results.map(async row => {
     const st = await sendPush(env, row, { r: row.rid });
+    if (!last.has(row.id) || st < 200 || st >= 300) last.set(row.id, st);
     if (st === 404 || st === 410) gone.add(row.id); // the phone turned notifications off or the subscription expired
   }));
-  for (const id of gone) await env.DB.batch([env.DB.prepare('DELETE FROM push_devs WHERE id = ?').bind(id), env.DB.prepare('DELETE FROM push_due WHERE dev = ?').bind(id)]);
+  const log = [env.DB.prepare('INSERT OR REPLACE INTO push_meta (k, v) VALUES (?, ?)').bind('cron', t)];
+  for (const [id, st] of last) { log.push(env.DB.prepare('INSERT OR REPLACE INTO push_last (dev, at, st) VALUES (?, ?, ?)').bind(id, t, st)); if (st < 200 || st >= 300) console.error('push refused', st); }
+  await env.DB.batch(log);
+  for (const id of gone) await env.DB.batch([env.DB.prepare('DELETE FROM push_devs WHERE id = ?').bind(id), env.DB.prepare('DELETE FROM push_due WHERE dev = ?').bind(id), env.DB.prepare('DELETE FROM push_last WHERE dev = ?').bind(id)]);
+  await env.DB.prepare('DELETE FROM push_last WHERE dev NOT IN (SELECT id FROM push_devs)').run();
   // Phones not heard from in 60 days: forget them.
   await env.DB.prepare('DELETE FROM push_devs WHERE seen < ?').bind(t - 60 * 864e5).run();
   return results.length;

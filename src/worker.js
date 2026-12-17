@@ -436,12 +436,25 @@ const routes = {
     const dev = await pushDev(env, await body(req), true);
     const row = await env.DB.prepare('SELECT id, endpoint, p256dh, auth FROM push_devs WHERE id = ?').bind(dev).first();
     const st = await sendPush(env, row, { r: 'test' });
+    await env.DB.prepare('INSERT OR REPLACE INTO push_last (dev, at, st) VALUES (?, ?, ?)').bind(dev, now(), st).run();
     if (st === 404 || st === 410) { await env.DB.batch([env.DB.prepare('DELETE FROM push_devs WHERE id = ?').bind(dev), env.DB.prepare('DELETE FROM push_due WHERE dev = ?').bind(dev)]); return json({ ok: false, gone: true }); }
     return json({ ok: st >= 200 && st < 300, status: st });
   },
+  // What the server holds for this phone: how many reminders are queued, the next one, the last one sent and what the
+  // push service answered, and when the sender last ran. Times and counts only.
+  async 'POST /api/push/status'(env, req) {
+    const dev = await pushDev(env, await body(req), true);
+    const [q, last, cron] = await env.DB.batch([
+      env.DB.prepare('SELECT COUNT(*) AS n, MIN(at) AS next FROM push_due WHERE dev = ? AND at > ?').bind(dev, now()),
+      env.DB.prepare('SELECT at, st FROM push_last WHERE dev = ?').bind(dev),
+      env.DB.prepare("SELECT v FROM push_meta WHERE k = 'cron'"),
+    ]);
+    const l = last.results[0];
+    return json({ n: q.results[0].n, next: q.results[0].next, lastAt: l ? l.at : null, lastSt: l ? l.st : null, cron: cron.results[0] ? cron.results[0].v : null });
+  },
   async 'POST /api/push/off'(env, req) {
     const b = await body(req), dev = await pushDev(env, b);
-    if (dev) await env.DB.batch([env.DB.prepare('DELETE FROM push_devs WHERE id = ?').bind(dev), env.DB.prepare('DELETE FROM push_due WHERE dev = ?').bind(dev)]);
+    if (dev) await env.DB.batch([env.DB.prepare('DELETE FROM push_devs WHERE id = ?').bind(dev), env.DB.prepare('DELETE FROM push_due WHERE dev = ?').bind(dev), env.DB.prepare('DELETE FROM push_last WHERE dev = ?').bind(dev)]);
     return json({ ok: true });
   },
 

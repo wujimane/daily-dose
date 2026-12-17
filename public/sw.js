@@ -1,5 +1,5 @@
 // Offline support: serve the app from cache, refresh it in the background.
-const CACHE = 'daily-dose-v32';
+const CACHE = 'daily-dose-v33';
 importScripts('store.js');
 const SHELL = ['./', './index.html', './styles.css', './app.js', './store.js', './account.js', './remind.js', './garden.js', './scan.js', './manifest.webmanifest', './icons/icon-192.png', './icons/apple-touch-icon.png'];
 
@@ -61,7 +61,8 @@ async function showReminder(d) {
 }
 self.addEventListener('push', e => {
   let d = {}; try { d = e.data ? e.data.json() : {}; } catch (err) {}
-  e.waitUntil(showReminder(d));
+  // A push must always show something: iPhone stops delivering to apps whose pushes show nothing.
+  e.waitUntil(showReminder(d).catch(() => self.registration.showNotification('Time for your meds', { icon: 'icons/icon-192.png', tag: 'dd', body: 'Open Daily Dose to see what\'s due.' })));
 });
 self.addEventListener('notificationclick', e => {
   e.notification.close();

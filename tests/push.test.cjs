@@ -99,6 +99,7 @@ const srv = http.createServer((req, res) => {
   ok((await p.evaluate(() => DD.get().eod)).t === '21:30', 'end-of-day time can be changed');
   await p.waitForTimeout(2500); // let the app's own re-upload (1.5 s after a change) finish first
   await p.screenshot({ path: SHOTS + '/p2-on.png' });
+  ok(/Next reminder: .+ at /.test(await p.textContent('#remind')), 'Settings shows the next reminder: ' + (await p.textContent('#remind')).match(/Next reminder: [^.]+/));
 
   const me = await p.evaluate(() => DDStore.get('push'));
   const rows = await p.evaluate(async () => { const m = await DDStore.get('remindMap'); return Object.keys(m).length; });
@@ -122,6 +123,8 @@ const srv = http.createServer((req, res) => {
   ok(got[1] && got[1].ok && got[1].data.r === rid0 && Object.keys(got[1].data).length === 1, 'cron sends the due reminder, carrying only its random ID');
   await cron(); await new Promise(r => setTimeout(r, 500));
   ok(got.length === 2, 'sent once, not again on the next run');
+  const stat = await fetch(BASE + '/api/push/status', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(me) }).then(r => r.json());
+  ok(stat.lastSt >= 200 && stat.lastSt < 300 && stat.lastAt && Date.now() - stat.cron < 60e3, 'status: last send and sender heartbeat recorded ' + JSON.stringify(stat));
 
   // The service worker turns the ID into the notification.
   const sw = ctx.serviceWorkers()[0] || await ctx.waitForEvent('serviceworker');
