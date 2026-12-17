@@ -310,3 +310,8 @@ input.fromlabel{border:2px solid #c77700;background:#fffaf0;color:#13221a}
 #remind .eod input{width:22px;height:22px;accent-color:var(--leaf)}
 #remind input[type=time]{width:auto;min-width:9em;max-width:12em;display:block;margin:0 0 12px}
 #remind input[type=time]:disabled{opacity:.5}
+/* emergency contacts */
+#alerts p{margin:0 0 8px}
+#alerts .small{font-size:14px}
+#alerts .flag{color:var(--warn);font-weight:600}
+#alerts #alPick{margin:4px 0 4px}

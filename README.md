@@ -34,6 +34,7 @@ With `npm run dev` running in another terminal:
 - `npm run test:history`: Garden's Day by day calendar (a dot per med each day; log a forgotten dose or undo one on a past day; streak, freezes and garden recalculate) and how many for Sometimes I take.
 - `npm run test:dupe`: scanning a med you already have updates it instead of adding a second one.
 - `npm run test:push`: reminders, end to end with a local fake push service that checks the signature and decrypts each push (needs `npx wrangler dev --var PUSH_TEST_HOSTS:127.0.0.1`).
+- `npm run test:alerts`: emergency contacts. Invite, agree page, alert texts, STOP and decline, with a local fake Twilio (needs `npx wrangler dev --var TWILIO_SID:ACtest --var TWILIO_TOKEN:testtoken --var TWILIO_FROM:+15550001111 --var TWILIO_API:http://127.0.0.1:9912`).
 - `npm run test:family`: family sharing between two accounts (request, matching number, approve, encrypted summary, stop sharing, decline).
 - `npm run test:standalone`: as a Home Screen app, switching screens doesn't change the URL (which would make iPhone ask for the camera again).
 

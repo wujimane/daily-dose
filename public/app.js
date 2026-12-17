@@ -5,7 +5,7 @@ const KEY = 'dailydose.v1';
 const MILES = [3, 7, 14, 30, 60, 100, 365];
 const STAGES = [[0,'Seed'],[1,'Sprout'],[3,'Seedling'],[7,'Young plant'],[14,'Leafy'],[30,'Budding'],[60,'Blooming'],[100,'Full bloom']];
 const MSGS = ['Quick one: {n}. Ten seconds, then back to it.','Your plant is thirsty. {n}?','Before you forget: {n}.','Day {d} of your streak is waiting on {n}.','{n} time. Tap Taken when it\'s done.','Small win available: {n}.'];
-const FRESH = () => ({ v: 1, meds: [], medsAt: 0, log: {}, days: {}, repSeen: '', yearSeen: '', streak: 0, best: 0, freezes: 0, hist: [], lastEval: null, follow: 30, eod: { on: true, t: '21:00' }, celebrated: '', prnLog: {}, prnN: {}, shares: [], following: [] });
+const FRESH = () => ({ v: 1, meds: [], medsAt: 0, log: {}, days: {}, repSeen: '', yearSeen: '', streak: 0, best: 0, freezes: 0, hist: [], lastEval: null, follow: 30, eod: { on: true, t: '21:00' }, contacts: [], alertAfter: 120, alertName: '', celebrated: '', prnLog: {}, prnN: {}, shares: [], following: [] });
 
 const $ = s => document.querySelector(s);
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -39,7 +39,7 @@ function persist() {
 }
 function save() { persist(); if (window.DDSync) window.DDSync.changed(); }
 // Phone reminders follow every change (a dose logged, a med edited, data synced from another phone).
-const remindChanged = () => { if (window.DDRemind) window.DDRemind.changed(); };
+const remindChanged = () => { if (window.DDRemind) window.DDRemind.changed(); if (window.DDAlerts) window.DDAlerts.changed(); };
 
 // ---- schedule ----
 // m.sch, when set: { t: 'alt' | 'week' | 'taper', from: 'YYYY-MM-DD', days: [0-6] (weekly), steps: [{ dose, days, n }] (taper) }.
@@ -97,6 +97,20 @@ function remindPlan(days = 7) {
     }
   }
   return out.sort((a, b) => a.at - b.at);
+}
+// Emergency contacts: when to text them. One alert per dose time still untaken S.alertAfter minutes after it was due.
+// Only times leave the phone, with the dose time to quote ("8:00 AM").
+function alertPlan(days = 7) {
+  const out = [], t0 = Date.now(), after = (S.alertAfter || 120) * 60000;
+  for (let i = 0; i < days; i++) {
+    const k = addDays(today(), i), lg = S.log[k] || {}, d = parseKey(k), by = new Map();
+    for (const x of dosesFor(k)) if (lg[x.key] == null) by.set(x.t, 1);
+    for (const tm of by.keys()) {
+      const at = new Date(d.getFullYear(), d.getMonth(), d.getDate(), Math.floor(tm / 60), tm % 60).getTime() + after;
+      if (at > t0) out.push({ at, label: fmt(tm).replace(/\s/g, ' ').toUpperCase() }); // fmt uses a narrow space; texts take a plain one
+    }
+  }
+  return out;
 }
 // Opened from a notification: Today, with those doses highlighted.
 function showDose(keys) {
@@ -674,6 +688,7 @@ window.DD = {
   // A scanned or checked med you already have opens that med (updated with what the scan found) instead of adding a second one.
   openMedForm(prefill) { if (curView() !== 'meds') go('meds'); const same = sameMed(prefill); setTimeout(() => same ? openForm(same.id, Object.assign({}, prefill, { dupe: true })) : openForm(null, prefill), 60); },
   remindPlan: d => remindPlan(d),
+  alertPlan: d => alertPlan(d),
   showDose: keys => showDose(keys),
   setLabel(id, label) { const m = S.meds.find(x => x.id === id); if (!m) return; m.label = label; S.medsAt = Date.now(); save(); if (curView() === 'meds') renderMeds(); },
 };

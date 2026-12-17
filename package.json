@@ -16,7 +16,8 @@
     "test:history": "node tests/history.test.cjs",
     "test:dupe": "node tests/dupe.test.cjs",
     "test:push": "node tests/push.test.cjs",
-    "test:nav": "node tests/nav.test.cjs"
+    "test:nav": "node tests/nav.test.cjs",
+    "test:alerts": "node tests/alerts.test.cjs"
   },
   "dependencies": {
     "@simplewebauthn/server": "14.2.0"

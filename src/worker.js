@@ -8,6 +8,7 @@ import {
   generateAuthenticationOptions, verifyAuthenticationResponse,
 } from '@simplewebauthn/server';
 import { PUSH_SCHEMA, pushHostOk, vapid, sendPush, sendDue } from './push.js';
+import { SMS_SCHEMA, MAX_CONTACTS, smsOn, phone, masked, invite, invitesLeft, sendAlerts, okPage, escHtml, senderOk, labelOk, sendText, welcomeText } from './sms.js';
 
 const RP_NAME = 'Daily Dose';
 const SESSION_DAYS = 90;
@@ -37,7 +38,7 @@ const SCHEMA = [
   `CREATE TABLE IF NOT EXISTS blobs (user_id TEXT PRIMARY KEY, version INTEGER NOT NULL, data TEXT NOT NULL, updated INTEGER NOT NULL)`,
 ];
 let schemaReady = null;
-const ensureSchema = env => schemaReady ??= env.DB.batch(SCHEMA.concat(PUSH_SCHEMA).map(s => env.DB.prepare(s))).catch(e => { schemaReady = null; throw e; });
+const ensureSchema = env => schemaReady ??= env.DB.batch(SCHEMA.concat(PUSH_SCHEMA, SMS_SCHEMA).map(s => env.DB.prepare(s))).catch(e => { schemaReady = null; throw e; });
 
 // ---- helpers ----
 const enc = new TextEncoder();
@@ -445,11 +446,90 @@ const routes = {
     return json({ ok: true });
   },
 
+  // ---- emergency contacts (text alerts) ----
+  async 'GET /api/sms/contacts'(env, req) {
+    const userId = await requireUser(env, req);
+    const { results } = await env.DB.prepare('SELECT id, phone, status, invited FROM sms_contacts WHERE user_id = ? ORDER BY created').bind(userId).all();
+    return json({ on: smsOn(env), list: results.map(c => ({ id: c.id, phone: masked(c.phone), status: c.status, invited: c.invited })) });
+  },
+  async 'POST /api/sms/add'(env, req) {
+    const userId = await requireUser(env, req), b = await body(req), p = phone(b.phone);
+    if (!p) throw new HttpError(400, 'Enter a mobile number, like (555) 123-4567.');
+    if (!senderOk(b.sender)) throw new HttpError(400, 'Enter your first name or a nickname (letters and numbers only).');
+    const { results } = await env.DB.prepare('SELECT phone FROM sms_contacts WHERE user_id = ?').bind(userId).all();
+    if (results.length >= MAX_CONTACTS) throw new HttpError(400, `You can have up to ${MAX_CONTACTS} emergency contacts.`);
+    if (results.some(c => c.phone === p)) throw new HttpError(400, 'That number is already one of your contacts.');
+    const c = { id: randId(), user_id: userId, phone: p, sender: b.sender.trim() };
+    await env.DB.prepare('INSERT INTO sms_contacts (id, user_id, phone, sender, status, tok_hash, created) VALUES (?, ?, ?, ?, ?, ?, ?)').bind(c.id, userId, p, c.sender, 'queued', '-', now()).run();
+    let status = 'queued';
+    if (smsOn(env) && await invitesLeft(env, userId) > 0) { const r = await invite(env, c, new URL(req.url).origin, sha256, randId); status = r === 'ok' ? 'invited' : r === 'stopped' ? 'stopped' : 'queued'; }
+    return json({ id: c.id, phone: masked(p), status });
+  },
+  async 'POST /api/sms/resend'(env, req) {
+    const userId = await requireUser(env, req), b = await body(req);
+    const c = await env.DB.prepare('SELECT * FROM sms_contacts WHERE id = ? AND user_id = ?').bind(str(b.id, 64), userId).first();
+    if (!c) throw new HttpError(404, 'Not found');
+    if (c.status !== 'invited' || now() - (c.invited || 0) < 3600e3) throw new HttpError(400, 'You can send the invite again an hour after the last one.');
+    if (await invitesLeft(env, userId) <= 0) throw new HttpError(429, 'That\'s enough invites for today. Try again tomorrow.');
+    const r = await invite(env, c, new URL(req.url).origin, sha256, randId);
+    if (r !== 'ok') throw new HttpError(502, r === 'stopped' ? 'They\'ve opted out of texts from Daily Dose.' : 'The text didn\'t go through. Try again later.');
+    return json({ ok: true });
+  },
+  async 'POST /api/sms/remove'(env, req) {
+    const userId = await requireUser(env, req), b = await body(req);
+    await env.DB.prepare('DELETE FROM sms_contacts WHERE id = ? AND user_id = ?').bind(str(b.id, 64), userId).run();
+    const left = await env.DB.prepare('SELECT COUNT(*) n FROM sms_contacts WHERE user_id = ?').bind(userId).first();
+    if (!left.n) await env.DB.prepare('DELETE FROM sms_due WHERE user_id = ?').bind(userId).run();
+    return json({ ok: true });
+  },
+  // Your name as it appears in texts.
+  async 'POST /api/sms/sender'(env, req) {
+    const userId = await requireUser(env, req), b = await body(req);
+    if (!senderOk(b.sender)) throw new HttpError(400, 'Enter your first name or a nickname (letters and numbers only).');
+    await env.DB.prepare('UPDATE sms_contacts SET sender = ? WHERE user_id = ?').bind(b.sender.trim(), userId).run();
+    return json({ ok: true });
+  },
+  // The coming week's alert times: [{ at: ms, label: "8:00 AM" }]. Replaces everything still to come.
+  async 'PUT /api/sms/plan'(env, req) {
+    const userId = await requireUser(env, req), b = await body(req), t = now();
+    if (!Array.isArray(b.items) || b.items.length > 200) throw new HttpError(400, 'Bad request');
+    const rows = b.items.map(x => ({ at: Math.round(+x.at), label: x.label })).filter(x => x.at > t && x.at < t + 15 * 864e5);
+    if (rows.some(x => !labelOk(x.label))) throw new HttpError(400, 'Bad request');
+    await env.DB.batch([env.DB.prepare('DELETE FROM sms_due WHERE user_id = ?').bind(userId)]
+      .concat(chunks(rows, 30).map(c => env.DB.prepare('INSERT INTO sms_due (user_id, at, label) VALUES ' + c.map(() => '(?, ?, ?)').join(', ')).bind(...c.flatMap(x => [userId, x.at, x.label])))));
+    return json({ ok: true, n: rows.length });
+  },
+  // The page an invited contact opens.
+  async 'GET /api/sms/ok'(env, req) {
+    const t = new URL(req.url).searchParams.get('t') || '';
+    const c = t.length < 64 ? await env.DB.prepare('SELECT sender, status FROM sms_contacts WHERE tok_hash = ?').bind(await sha256(t)).first() : null;
+    if (!c) return okPage('This link has expired', '<p>Ask the person who invited you to send it again from Daily Dose.</p>');
+    const who = escHtml(c.sender);
+    if (c.status === 'active') return okPage('You\'re all set', `<p>You'll get a text if ${who} misses a dose. Reply STOP to any of the texts to stop them.</p>`);
+    return okPage(`${who} would like to text you if they miss a dose`, `<p>${who} uses Daily Dose to keep track of their medication. If a dose is still unchecked a while after it was due, we'll send you a text so you can check in on them.</p>
+<p class="m">Texts say only that a dose was missed and when. They never name a medication. We keep your number only to send these texts, and you can stop them any time by replying STOP.</p>`,
+      `<form method="post" action="/api/sms/answer"><input type="hidden" name="t" value="${escHtml(t)}"><button name="a" value="yes">I agree</button><button class="no" name="a" value="no">No thanks</button></form>`);
+  },
+  async 'POST /api/sms/answer'(env, req) {
+    const f = new URLSearchParams((await req.text()).slice(0, 500)), t = f.get('t') || '', yes = f.get('a') === 'yes';
+    const c = t.length < 64 ? await env.DB.prepare('SELECT id, phone, sender, status FROM sms_contacts WHERE tok_hash = ?').bind(await sha256(t)).first() : null;
+    if (!c) return okPage('This link has expired', '<p>Ask the person who invited you to send it again from Daily Dose.</p>');
+    const who = escHtml(c.sender);
+    if (!yes) {
+      await env.DB.prepare('UPDATE sms_contacts SET status = ?, answered = ? WHERE id = ?').bind('declined', now(), c.id).run();
+      return okPage('No problem', `<p>You won't get texts about ${who}. We'll let them know you said no.</p>`);
+    }
+    if (c.status !== 'active') {
+      await env.DB.prepare('UPDATE sms_contacts SET status = ?, answered = ? WHERE id = ?').bind('active', now(), c.id).run();
+      await sendText(env, c.phone, welcomeText(c.sender));
+    }
+    return okPage('Thank you', `<p>You'll get a text if ${who} misses a dose. Reply STOP to any of the texts to stop them.</p>`);
+  },
   // Permanently delete the account and everything stored for it.
   async 'DELETE /api/account'(env, req) {
     const userId = await requireUser(env, req);
     const u = await env.DB.prepare('SELECT email FROM users WHERE id = ?').bind(userId).first();
-    await env.DB.batch(['blobs', 'creds', 'sessions', 'pairings'].map(t => env.DB.prepare(`DELETE FROM ${t} WHERE user_id = ?`).bind(userId))
+    await env.DB.batch(['blobs', 'creds', 'sessions', 'pairings', 'sms_contacts', 'sms_due', 'sms_sent'].map(t => env.DB.prepare(`DELETE FROM ${t} WHERE user_id = ?`).bind(userId))
       .concat(env.DB.prepare('DELETE FROM shares WHERE owner_id = ? OR viewer_id = ?').bind(userId, userId), env.DB.prepare('DELETE FROM codes WHERE email = ?').bind(u?.email ?? ''), env.DB.prepare('DELETE FROM users WHERE id = ?').bind(userId)));
     return json({ ok: true }, 200, { 'set-cookie': cookie(req, '', 0) });
   },
@@ -477,6 +557,6 @@ export default {
   // Cron (every minute): send reminders that are due.
   async scheduled(event, env, ctx) {
     await ensureSchema(env);
-    ctx.waitUntil(sendDue(env));
+    ctx.waitUntil(Promise.all([sendDue(env), sendAlerts(env, env.ORIGIN || 'https://daily-dose.mkarstet.workers.dev', sha256, randId)]));
   },
 };
