@@ -10,6 +10,9 @@ html,body{margin:0}
 /* The page itself never scrolls. Each tab scrolls inside the screen, so iPhone Home Screen apps can't drag the
    tab bar along when the page bounces or scrolls fast (the bar got stuck partway up the screen). */
 html,body{height:100%;overflow:hidden;background:var(--bg)}
+/* iPhone Home Screen apps size a 100%-tall page short by the top safe area, so fixed bars sat that far above the
+   bottom (a tall empty band under the tab bar). Making the page that much taller fills the screen again, as before v32. */
+html{height:calc(100% + env(safe-area-inset-top,0px));overscroll-behavior:none}
 body{color:var(--ink);font:16px/1.55 Figtree,system-ui,sans-serif;-webkit-tap-highlight-color:transparent}
 .view,#gate{position:fixed;inset:0;overflow-x:clip;overflow-y:auto;overscroll-behavior-y:contain;-webkit-overflow-scrolling:touch}
 .view::after{content:'';display:block;height:calc(72px + env(safe-area-inset-bottom,0px))}
