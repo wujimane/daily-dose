@@ -18,6 +18,10 @@ export const PUSH_SCHEMA = [
   `CREATE INDEX IF NOT EXISTS push_due_dev ON push_due(dev)`,
   // The last reminder sent to each phone and what the push service answered, so the phone can show it.
   `CREATE TABLE IF NOT EXISTS push_last (dev TEXT PRIMARY KEY, at INTEGER NOT NULL, st INTEGER NOT NULL)`,
+  // A short history per phone, kept 14 days: each reminder sent (when it was due, when it went, the push service's
+  // answer) and each plan the phone uploaded (how many). Times, counts and status codes only.
+  `CREATE TABLE IF NOT EXISTS push_log (dev TEXT NOT NULL, kind TEXT NOT NULL, due INTEGER, at INTEGER NOT NULL, st INTEGER, n INTEGER)`,
+  `CREATE INDEX IF NOT EXISTS push_log_dev ON push_log(dev, at)`,
   // When the every-minute sender last ran.
   `CREATE TABLE IF NOT EXISTS push_meta (k TEXT PRIMARY KEY, v INTEGER NOT NULL)`,
 ];
@@ -92,17 +96,19 @@ export async function sendDue(env) {
   const t = Date.now();
   const { results } = await env.DB.prepare('SELECT d.rid, d.at, v.id, v.endpoint, v.p256dh, v.auth FROM push_due d JOIN push_devs v ON v.id = d.dev WHERE d.at <= ? AND d.at > ? LIMIT 500').bind(t, t - 30 * 60e3).all();
   await env.DB.prepare('DELETE FROM push_due WHERE at <= ?').bind(t).run();
-  const gone = new Set(), last = new Map();
+  const gone = new Set(), last = new Map(), log = [];
   await Promise.all(results.map(async row => {
     const st = await sendPush(env, row, { r: row.rid });
+    log.push(env.DB.prepare("INSERT INTO push_log (dev, kind, due, at, st) VALUES (?, 'send', ?, ?, ?)").bind(row.id, row.at, Date.now(), st));
     if (!last.has(row.id) || st < 200 || st >= 300) last.set(row.id, st);
     if (st === 404 || st === 410) gone.add(row.id); // the phone turned notifications off or the subscription expired
   }));
-  const log = [env.DB.prepare('INSERT OR REPLACE INTO push_meta (k, v) VALUES (?, ?)').bind('cron', t)];
+  log.push(env.DB.prepare('INSERT OR REPLACE INTO push_meta (k, v) VALUES (?, ?)').bind('cron', t));
   for (const [id, st] of last) { log.push(env.DB.prepare('INSERT OR REPLACE INTO push_last (dev, at, st) VALUES (?, ?, ?)').bind(id, t, st)); if (st < 200 || st >= 300) console.error('push refused', st); }
   await env.DB.batch(log);
   for (const id of gone) await env.DB.batch([env.DB.prepare('DELETE FROM push_devs WHERE id = ?').bind(id), env.DB.prepare('DELETE FROM push_due WHERE dev = ?').bind(id), env.DB.prepare('DELETE FROM push_last WHERE dev = ?').bind(id)]);
   await env.DB.prepare('DELETE FROM push_last WHERE dev NOT IN (SELECT id FROM push_devs)').run();
+  if (new Date(t).getUTCMinutes() === 0) await env.DB.prepare('DELETE FROM push_log WHERE at < ?').bind(t - 14 * 864e5).run();
   // Phones not heard from in 60 days: forget them.
   await env.DB.prepare('DELETE FROM push_devs WHERE seen < ?').bind(t - 60 * 864e5).run();
   return results.length;

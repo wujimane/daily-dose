@@ -310,3 +310,8 @@ input.fromlabel{border:2px solid #c77700;background:#fffaf0;color:#13221a}
 #remind .eod input{width:22px;height:22px;accent-color:var(--leaf)}
 #remind input[type=time]{width:auto;min-width:9em;max-width:12em;display:block;margin:0 0 12px}
 #remind input[type=time]:disabled{opacity:.5}
+.rmlog{margin:.4rem 0 .8rem;font-size:14px;color:var(--mute)}
+.rmlog summary{cursor:pointer;font-weight:600;color:var(--ink)}
+.rmlog ul{margin:.4rem 0 0;padding-left:1.1rem;max-height:14rem;overflow-y:auto}
+.rmlog li{margin:.15rem 0}
+.rmlog .bad{color:var(--warn)}

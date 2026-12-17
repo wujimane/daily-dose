@@ -45,6 +45,14 @@
     let h = stat.next ? `<p class="muted">Next reminder: <b>${when(stat.next)}</b>.</p>` : `<p class="muted">No reminders coming up in the next week.</p>`;
     if (stat.lastAt && (stat.lastSt < 200 || stat.lastSt >= 300)) h += `<p class="flag">The last reminder (${when(stat.lastAt)}) wasn't accepted by ${ios ? 'Apple' : 'the push service'} (code ${stat.lastSt}). Tap Turn off, then turn reminders on again.</p>`;
     if (stat.cron && Date.now() - stat.cron > 10 * 60e3) h += `<p class="flag">Our reminder sender hasn't run since ${when(stat.cron)}. We're looking into it.</p>`;
+    if (stat.log && stat.log.length) {
+      const t = x => new Date(x).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' }), okSt = st => st >= 200 && st < 300;
+      const day = x => { const d = new Date(x), td = new Date(); return d.toDateString() === td.toDateString() ? '' : d.toLocaleDateString([], { month: 'short', day: 'numeric' }) + ', '; };
+      const li = x => x.kind === 'send' ? `${day(x.at)}${t(x.due)} reminder: ${okSt(x.st) ? 'sent at ' + t(x.at) : `<b class="bad">not accepted (code ${x.st || 'no answer'})</b>`}`
+        : x.kind === 'test' ? `${day(x.at)}${t(x.at)} test: ${okSt(x.st) ? 'sent' : `<b class="bad">not accepted (code ${x.st || 'no answer'})</b>`}`
+        : `${day(x.at)}${t(x.at)} phone sent ${x.n} upcoming reminder${x.n === 1 ? '' : 's'}`;
+      h += `<details class="rmlog"><summary>Reminder history</summary><ul>${stat.log.map(x => `<li>${li(x)}</li>`).join('')}</ul></details>`;
+    }
     return h;
   }
   const changed = () => { if (!me) return; clearTimeout(timer); timer = setTimeout(() => upload().catch(() => {}), 1500); };

@@ -429,6 +429,7 @@ const routes = {
     const rows = items.map(x => ({ at: Math.round(+x.at), rid: str(x.rid, 40) })).filter(x => x.at > t && x.at < t + 15 * 864e5);
     if (rows.some(x => !/^[A-Za-z0-9_-]+$/.test(x.rid))) throw new HttpError(400, 'Bad request');
     await env.DB.batch([env.DB.prepare('DELETE FROM push_due WHERE dev = ?').bind(dev), env.DB.prepare('UPDATE push_devs SET seen = ? WHERE id = ?').bind(t, dev)]
+      .concat(env.DB.prepare("INSERT INTO push_log (dev, kind, due, at, n) VALUES (?, 'plan', ?, ?, ?)").bind(dev, rows.length ? Math.min(...rows.map(x => x.at)) : null, t, rows.length))
       .concat(chunks(rows, 30).map(c => env.DB.prepare('INSERT INTO push_due (dev, at, rid) VALUES ' + c.map(() => '(?, ?, ?)').join(', ')).bind(...c.flatMap(x => [dev, x.at, x.rid])))));
     return json({ ok: true, n: rows.length });
   },
@@ -436,7 +437,8 @@ const routes = {
     const dev = await pushDev(env, await body(req), true);
     const row = await env.DB.prepare('SELECT id, endpoint, p256dh, auth FROM push_devs WHERE id = ?').bind(dev).first();
     const st = await sendPush(env, row, { r: 'test' });
-    await env.DB.prepare('INSERT OR REPLACE INTO push_last (dev, at, st) VALUES (?, ?, ?)').bind(dev, now(), st).run();
+    await env.DB.batch([env.DB.prepare('INSERT OR REPLACE INTO push_last (dev, at, st) VALUES (?, ?, ?)').bind(dev, now(), st),
+      env.DB.prepare("INSERT INTO push_log (dev, kind, at, st) VALUES (?, 'test', ?, ?)").bind(dev, now(), st)]);
     if (st === 404 || st === 410) { await env.DB.batch([env.DB.prepare('DELETE FROM push_devs WHERE id = ?').bind(dev), env.DB.prepare('DELETE FROM push_due WHERE dev = ?').bind(dev)]); return json({ ok: false, gone: true }); }
     return json({ ok: st >= 200 && st < 300, status: st });
   },
@@ -444,17 +446,18 @@ const routes = {
   // push service answered, and when the sender last ran. Times and counts only.
   async 'POST /api/push/status'(env, req) {
     const dev = await pushDev(env, await body(req), true);
-    const [q, last, cron] = await env.DB.batch([
+    const [q, last, cron, log] = await env.DB.batch([
       env.DB.prepare('SELECT COUNT(*) AS n, MIN(at) AS next FROM push_due WHERE dev = ? AND at > ?').bind(dev, now()),
       env.DB.prepare('SELECT at, st FROM push_last WHERE dev = ?').bind(dev),
       env.DB.prepare("SELECT v FROM push_meta WHERE k = 'cron'"),
+      env.DB.prepare('SELECT kind, due, at, st, n FROM push_log WHERE dev = ? ORDER BY at DESC LIMIT 30').bind(dev),
     ]);
     const l = last.results[0];
-    return json({ n: q.results[0].n, next: q.results[0].next, lastAt: l ? l.at : null, lastSt: l ? l.st : null, cron: cron.results[0] ? cron.results[0].v : null });
+    return json({ n: q.results[0].n, next: q.results[0].next, lastAt: l ? l.at : null, lastSt: l ? l.st : null, cron: cron.results[0] ? cron.results[0].v : null, log: log.results });
   },
   async 'POST /api/push/off'(env, req) {
     const b = await body(req), dev = await pushDev(env, b);
-    if (dev) await env.DB.batch([env.DB.prepare('DELETE FROM push_devs WHERE id = ?').bind(dev), env.DB.prepare('DELETE FROM push_due WHERE dev = ?').bind(dev), env.DB.prepare('DELETE FROM push_last WHERE dev = ?').bind(dev)]);
+    if (dev) await env.DB.batch([env.DB.prepare('DELETE FROM push_devs WHERE id = ?').bind(dev), env.DB.prepare('DELETE FROM push_due WHERE dev = ?').bind(dev), env.DB.prepare('DELETE FROM push_last WHERE dev = ?').bind(dev), env.DB.prepare('DELETE FROM push_log WHERE dev = ?').bind(dev)]);
     return json({ ok: true });
   },
 

@@ -67,6 +67,7 @@
 - Tapping Taken uploads a new plan, so that dose's follow-up isn't sent. The server sends due reminders every minute and deletes each row once sent. Ones more than 30 minutes late are dropped.
 - Turning reminders off, or the phone dropping its subscription, deletes the phone and its reminders on the server. Phones not heard from in 60 days are deleted.
 - Only Apple, Google, Mozilla and Microsoft push services are accepted as push addresses.
+- Reminder history (for troubleshooting, kept 14 days, deleted with the phone): for each reminder sent, when it was due, when it was sent and the push service's status code; each plan upload's time and count; each test. Only times, counts and codes, tied to the phone's random ID. Settings → Reminders shows the next reminder and this history.
 
 ## Rules that apply (US, researched Dec 2026; not legal advice)
 

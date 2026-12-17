@@ -119,12 +119,22 @@ const srv = http.createServer((req, res) => {
     await fetch('/api/push/plan', { method: 'PUT', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ dev: me.dev, token: me.token, items: [{ at: Date.now() + 1500, rid: r }] }) });
     return r;
   });
-  await new Promise(r => setTimeout(r, 2000)); await cron(); await wait(2);
-  ok(got[1] && got[1].ok && got[1].data.r === rid0 && Object.keys(got[1].data).length === 1, 'cron sends the due reminder, carrying only its random ID');
+  // Earlier runs' phones also point at this fake push service, so look for this phone's reminder by its ID.
+  const mine = () => got.filter(x => x.data && x.data.r === rid0);
+  await new Promise(r => setTimeout(r, 2000)); await cron();
+  for (let i = 0; i < 40 && !mine().length; i++) await new Promise(r => setTimeout(r, 150));
+  ok(mine().length && mine()[0].ok && Object.keys(mine()[0].data).length === 1, 'cron sends the due reminder, carrying only its random ID');
   await cron(); await new Promise(r => setTimeout(r, 500));
-  ok(got.length === 2, 'sent once, not again on the next run');
+  ok(mine().length === 1, 'sent once, not again on the next run');
   const stat = await fetch(BASE + '/api/push/status', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(me) }).then(r => r.json());
-  ok(stat.lastSt >= 200 && stat.lastSt < 300 && stat.lastAt && Date.now() - stat.cron < 60e3, 'status: last send and sender heartbeat recorded ' + JSON.stringify(stat));
+  ok(stat.lastSt >= 200 && stat.lastSt < 300 && stat.lastAt && Date.now() - stat.cron < 60e3, 'status: last send and sender heartbeat recorded ' + JSON.stringify({ ...stat, log: undefined }));
+  const kinds = stat.log.map(x => x.kind);
+  ok(kinds.includes('plan') && kinds.includes('test') && stat.log.some(x => x.kind === 'send' && x.due && x.at >= x.due && x.st >= 200 && x.st < 300), 'log: plan uploads, the test and the send (due, sent, status) ' + JSON.stringify(stat.log.slice(0, 3)));
+  await p.goto(BASE + '/?r=1'); await p.waitForTimeout(1500); await p.click('nav .tab[data-v=settings]'); await p.waitForTimeout(800);
+  await p.click('.rmlog summary', { timeout: 5000 }); await p.waitForTimeout(200);
+  const hist = await p.textContent('.rmlog');
+  ok(/reminder: sent at/.test(hist) && /phone sent \d+ upcoming/.test(hist), 'Settings shows the reminder history ' + hist.slice(0, 300));
+  await p.locator('.rmlog').screenshot({ path: SHOTS + '/p5-log.png' });
 
   // The service worker turns the ID into the notification.
   const sw = ctx.serviceWorkers()[0] || await ctx.waitForEvent('serviceworker');
