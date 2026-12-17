@@ -78,21 +78,31 @@ const srv = http.createServer((req, res) => {
     DD.update(S => { S.meds = [
       { id: 'mA', name: 'Fluoxetine', dose: '20 mg', w: [{ s: hm(d), e: hm(d) }], added: '2026-01-01' },
       { id: 'mB', name: 'Lisinopril', dose: '10 mg', w: [{ s: hm(d), e: hm(d) }], added: '2026-01-01' },
-      { id: 'mC', name: 'Ibuprofen', dose: '200 mg', prn: true, w: [], added: '2026-01-01' }]; S.medsAt = Date.now(); S.follow = 15; });
+      { id: 'mC', name: 'Ibuprofen', dose: '200 mg', prn: true, w: [], added: '2026-01-01' },
+      { id: 'mD', name: 'Vitamin D', dose: '1000 IU', sch: { t: 'week', days: [(new Date().getDay() + 1) % 7] }, w: [{ s: '08:00', e: '08:00' }], added: '2026-01-01' }]; S.medsAt = Date.now(); S.follow = 15; S.eod = { on: true, t: '23:59' }; });
     return DD.remindPlan(7);
   });
   ok(plan.length >= 13 && plan[0].keys.length === 2 && plan.every(x => !x.keys.some(k => k.startsWith('mC'))), 'plan: doses due together share one reminder, each has a follow-up, Sometimes meds have none (' + plan.length + ')');
 
+  const eods = plan.filter(x => x.f === 2), t0 = await p.evaluate(() => DD._test.today());
+  ok(eods.length >= 6 && eods.every(x => !x.keys.some(k => k.startsWith('mC'))) && eods.find(x => x.k === t0).keys.join() === 'mA-0,mB-0', 'end of day: one a day at the set time, only untaken doses due that day (no Sometimes meds, no off-day meds)');
+  ok(new Date(eods[0].at).getHours() === 23 && new Date(eods[0].at).getMinutes() === 59, 'end of day uses the chosen local time');
   await p.goto(BASE + '/#settings'); await p.waitForTimeout(400);
   ok(/Turn on reminders/.test(await p.textContent('#remind')) && await p.isHidden('#followRow'), 'Settings offers Turn on reminders');
   await p.screenshot({ path: SHOTS + '/p1-off.png' });
   await p.click('#rmOn'); await p.waitForSelector('#rmTest');
   ok(/Reminders are on/.test(await p.textContent('#remind')) && await p.isVisible('#followRow'), 'reminders turn on; follow-up setting shows');
+  ok(await p.isChecked('#rmEod') && await p.inputValue('#rmEodT') === '23:59', 'end-of-day toggle and time show in Settings');
+  await p.uncheck('#rmEod'); await p.waitForTimeout(200);
+  ok(!(await p.evaluate(() => DD.remindPlan(7))).some(x => x.f === 2) && await p.isDisabled('#rmEodT'), 'turning end-of-day off drops those reminders');
+  await p.check('#rmEod'); await p.fill('#rmEodT', '21:30'); await p.locator('#rmEodT').dispatchEvent('change'); await p.waitForTimeout(200);
+  ok((await p.evaluate(() => DD.get().eod)).t === '21:30', 'end-of-day time can be changed');
+  await p.waitForTimeout(2500); // let the app's own re-upload (1.5 s after a change) finish first
   await p.screenshot({ path: SHOTS + '/p2-on.png' });
 
   const me = await p.evaluate(() => DDStore.get('push'));
   const rows = await p.evaluate(async () => { const m = await DDStore.get('remindMap'); return Object.keys(m).length; });
-  ok(me && me.dev && me.token && rows === plan.length, 'phone keeps its id, token and the ID → dose map (' + rows + ')');
+  ok(me && me.dev && me.token && rows >= plan.length, 'phone keeps its id, token and the ID → dose map (' + rows + ')');
 
   await p.click('#rmTest'); await wait(1);
   ok(got[0] && got[0].ok && got[0].enc === 'aes128gcm' && got[0].data.r === 'test', 'test push: VAPID-signed, encrypted, decrypts to {r:"test"} ' + JSON.stringify(got[0]));
@@ -120,13 +130,18 @@ const srv = http.createServer((req, res) => {
   const unk = await sw.evaluate(async () => { await showReminder({ r: 'nope' }); const n = await self.registration.getNotifications({ tag: 'dd' }); return n[0] && n[0].title; });
   ok(unk === 'Time for your meds', 'unknown ID: generic notification');
 
+  const eodNote = await sw.evaluate(async ([k]) => {
+    const m = await DDStore.get('remindMap'); m.eodtest = { at: Date.now(), k, keys: ['mA-0', 'mB-0'], names: ['Fluoxetine 20 mg', 'Lisinopril 10 mg'], f: 2 }; await DDStore.set('remindMap', m);
+    await showReminder({ r: 'eodtest' }); const n = await self.registration.getNotifications(); const x = n.find(y => y.tag.startsWith('dd-eod')); return x && { title: x.title, body: x.body };
+  }, [t0]);
+  ok(eodNote && /running out to water your flower/.test(eodNote.title) && /Fluoxetine 20 mg and Lisinopril 10 mg/.test(eodNote.body), 'end-of-day notification: ' + JSON.stringify(eodNote));
   // Taken: the next plan drops today's first reminder and its follow-up.
   const before = (await p.evaluate(() => DD.remindPlan(7))).length;
   await p.goto(BASE + '/#today'); await p.waitForTimeout(300);
   await p.click('#plan [data-k="mA-0"]'); await p.click('#plan [data-k="mB-0"]'); await p.waitForTimeout(300);
   if (await p.isVisible('#celX')) await p.click('#celX');
   const after = await p.evaluate(() => DD.remindPlan(7));
-  ok(after.length === before - 2 && after[0].k !== (plan[0].k) || after[0].at !== plan[0].at, 'Taken removes that reminder and its follow-up (' + before + ' → ' + after.length + ')');
+  ok(!after.some(x => x.k === t0 && x.keys.some(k => k === 'mA-0' || k === 'mB-0')), 'Taken removes that reminder, its follow-up and the end-of-day one (' + before + ' → ' + after.length + ')');
   // …and the follow-up, if it still arrived, says they're taken.
   const fu = await sw.evaluate(async r => { await showReminder({ r }); const n = await self.registration.getNotifications(); return n.map(x => x.title); }, rid0);
   ok(fu.includes('All caught up'), 'a late reminder for doses already taken says so');

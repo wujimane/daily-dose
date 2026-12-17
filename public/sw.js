@@ -1,5 +1,5 @@
 // Offline support: serve the app from cache, refresh it in the background.
-const CACHE = 'daily-dose-v30';
+const CACHE = 'daily-dose-v31';
 importScripts('store.js');
 const SHELL = ['./', './index.html', './styles.css', './app.js', './store.js', './account.js', './remind.js', './garden.js', './scan.js', './manifest.webmanifest', './icons/icon-192.png', './icons/apple-touch-icon.png'];
 
@@ -47,6 +47,13 @@ async function showReminder(d) {
   const tag = 'dd:' + x.k + ':' + x.keys.join(',');
   if (!left.length) return self.registration.showNotification('All caught up', { ...o, tag, silent: true, body: 'Those doses are already marked Taken.' });
   const n = names(left.map(z => z[1]));
+  if (x.f === 2) {
+    const st = (S && S.streak) || 0;
+    return self.registration.showNotification('Time\'s running out to water your flower', {
+      ...o, tag: 'dd-eod:' + x.k, renotify: true, data: { k: x.k, keys: left.map(z => z[0]) },
+      body: 'Still to take today: ' + n + '. ' + (st ? 'Take your daily dose to keep your ' + st + '-day streak going.' : 'Take your daily dose before the day ends.'),
+    });
+  }
   return self.registration.showNotification(x.f ? 'Still to take: ' + n : 'Time for ' + n, {
     ...o, tag, renotify: true, data: { k: x.k, keys: left.map(z => z[0]) },
     body: x.f ? 'Tap Taken in Daily Dose once it\'s done.' : 'Tap to open Daily Dose and mark it Taken.',

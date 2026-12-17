@@ -68,15 +68,18 @@
 
   function render() {
     const el = $('#remind'); if (!el) return;
-    const denied = supported && Notification.permission === 'denied';
+    const denied = supported && Notification.permission === 'denied', eod = (window.DD && DD.get().eod) || {};
     let h;
     if (!supported && ios && !standalone()) h = `<p class="muted">On iPhone, reminders work in the Home Screen app. Add Daily Dose to your Home Screen (Share, then <b>Add to Home Screen</b>), open it from there, and turn them on here.</p>`;
     else if (!supported) h = `<p class="muted">This browser can't show reminders. On iPhone, use the app from your Home Screen.</p>`;
     else if (denied) h = `<p class="flag">Notifications are blocked for Daily Dose.</p><p class="muted">${ios ? 'To allow them, open the iPhone <b>Settings</b> app, tap <b>Notifications</b>, then <b>Daily Dose</b>, and turn on <b>Allow Notifications</b>. Then come back here.' : 'Allow notifications for this site in your browser\'s settings, then come back here.'}</p>`;
-    else if (me) h = `<p class="ok">✓ Reminders are on for this phone.</p><p class="muted">You'll get a notification when each dose is due. Tap Taken and its follow-up is cancelled.</p><div class="row2"><button class="btn ghost small" id="rmTest" type="button">Send a test</button><button class="btn ghost small" id="rmOff" type="button">Turn off</button></div>`;
+    else if (me) h = `<p class="ok">✓ Reminders are on for this phone.</p><p class="muted">You'll get a notification when each dose is due. Tap Taken and its follow-up is cancelled.</p><label class="eod"><input type="checkbox" id="rmEod" ${eod.on !== false ? 'checked' : ''}> End-of-day reminder</label><p class="muted">If a dose due by then is still untaken, one last nudge at this time:</p><input type="time" id="rmEodT" value="${eod.t || '21:00'}" aria-label="End-of-day reminder time" ${eod.on === false ? 'disabled' : ''}><div class="row2"><button class="btn ghost small" id="rmTest" type="button">Send a test</button><button class="btn ghost small" id="rmOff" type="button">Turn off</button></div>`;
     else h = `<p class="muted">Get a notification on this phone when a dose is due. Our server only sees a time and a random code, never a med name.</p><button class="btn" id="rmOn" type="button" ${busy ? 'disabled' : ''}>${busy ? 'Turning on…' : 'Turn on reminders'}</button>`;
     el.innerHTML = h + (msg ? `<p class="flag">${msg}</p>` : '');
     const on = $('#rmOn'), off = $('#rmOff'), t = $('#rmTest');
+    const ec = $('#rmEod'), et = $('#rmEodT');
+    if (ec) ec.onchange = () => { DD.update(S => { S.eod = Object.assign({ t: '21:00' }, S.eod, { on: ec.checked }); }); render(); };
+    if (et) et.onchange = () => { if (/^\d\d:\d\d$/.test(et.value)) DD.update(S => { S.eod = Object.assign({ on: true }, S.eod, { t: et.value }); }); };
     if (on) on.onclick = turnOn; if (off) off.onclick = turnOff; if (t) t.onclick = test;
     const f = $('#followRow'); if (f) f.hidden = !me;
   }

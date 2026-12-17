@@ -5,7 +5,7 @@ const KEY = 'dailydose.v1';
 const MILES = [3, 7, 14, 30, 60, 100, 365];
 const STAGES = [[0,'Seed'],[1,'Sprout'],[3,'Seedling'],[7,'Young plant'],[14,'Leafy'],[30,'Budding'],[60,'Blooming'],[100,'Full bloom']];
 const MSGS = ['Quick one: {n}. Ten seconds, then back to it.','Your plant is thirsty. {n}?','Before you forget: {n}.','Day {d} of your streak is waiting on {n}.','{n} time. Tap Taken when it\'s done.','Small win available: {n}.'];
-const FRESH = () => ({ v: 1, meds: [], medsAt: 0, log: {}, days: {}, repSeen: '', yearSeen: '', streak: 0, best: 0, freezes: 0, hist: [], lastEval: null, follow: 30, celebrated: '', prnLog: {}, prnN: {}, shares: [], following: [] });
+const FRESH = () => ({ v: 1, meds: [], medsAt: 0, log: {}, days: {}, repSeen: '', yearSeen: '', streak: 0, best: 0, freezes: 0, hist: [], lastEval: null, follow: 30, eod: { on: true, t: '21:00' }, celebrated: '', prnLog: {}, prnN: {}, shares: [], following: [] });
 
 const $ = s => document.querySelector(s);
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -88,8 +88,15 @@ function remindPlan(days = 7) {
       if (at > t0) out.push({ at, k, keys, names, f: 0 });
       if (at + fu > t0) out.push({ at: at + fu, k, keys, names, f: 1 });
     }
+    // End of day: one more nudge if any dose due by then is still untaken. Off days and Sometimes meds have no doses here.
+    const e = S.eod || {}, et = toM(e.t || '21:00');
+    if (e.on !== false) {
+      const xs = dosesFor(k).filter(x => lg[x.key] == null && x.t <= et), d = parseKey(k);
+      const at = new Date(d.getFullYear(), d.getMonth(), d.getDate(), Math.floor(et / 60), et % 60).getTime();
+      if (xs.length && at > t0) out.push({ at, k, keys: xs.map(x => x.key), names: xs.map(x => (x.m.name + ' ' + (x.dose || '')).trim()), f: 2 });
+    }
   }
-  return out;
+  return out.sort((a, b) => a.at - b.at);
 }
 // Opened from a notification: Today, with those doses highlighted.
 function showDose(keys) {

@@ -63,6 +63,7 @@
 - The phone uploads the next 7 days of reminder times, each with a new random ID. No med name, dose or schedule goes to the server. A phone is known only by a random ID and token, not by its account, so the server can't link reminders to an email.
 - Each push is encrypted for that phone (RFC 8291) and signed with the server's VAPID key (RFC 8292), made on first use and kept in the database. The push carries only the random ID.
 - The service worker looks the ID up on the phone (IndexedDB) and writes the notification there, e.g. "Time for Fluoxetine 20 mg". Med names show on the lock screen, as with any reminder app.
+- End of day (on by default, 9 PM, changeable in Settings): one more reminder if a dose due by then is still untaken. It is planned the same way, a time and a random ID.
 - Tapping Taken uploads a new plan, so that dose's follow-up isn't sent. The server sends due reminders every minute and deletes each row once sent. Ones more than 30 minutes late are dropped.
 - Turning reminders off, or the phone dropping its subscription, deletes the phone and its reminders on the server. Phones not heard from in 60 days are deleted.
 - Only Apple, Google, Mozilla and Microsoft push services are accepted as push addresses.

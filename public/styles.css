@@ -304,3 +304,7 @@ input.fromlabel{border:2px solid #c77700;background:#fffaf0;color:#13221a}
 #remind .row2{display:flex;gap:8px;margin-bottom:8px}
 #plan li.flash{animation:flash 2.4s ease}
 @keyframes flash{0%,40%{background:light-dark(#fff2c6,#4a3d12);border-radius:12px}100%{background:transparent}}
+#remind .eod{display:flex;align-items:center;gap:10px;font-weight:600;margin:4px 0 2px}
+#remind .eod input{width:22px;height:22px;accent-color:var(--leaf)}
+#remind input[type=time]{width:auto;min-width:9em;max-width:12em;display:block;margin:0 0 12px}
+#remind input[type=time]:disabled{opacity:.5}
